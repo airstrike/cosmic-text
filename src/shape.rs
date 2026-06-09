@@ -936,10 +936,7 @@ impl ShapeWord {
 pub struct ShapeSpan {
     pub level: unicode_bidi::Level,
     pub words: Vec<ShapeWord>,
-    /// Decoration data per user-level attr span within this shape span.
-    /// Each entry maps a byte range to its decoration config and font metrics.
-    /// Empty when no decorations are active.
-    pub decoration_spans: Vec<(Range<usize>, GlyphDecorationData)>,
+    pub byte_range: Range<usize>,
     /// [`SpanPadding`] of the attr sub-spans within this shape span that have
     /// non-zero padding. Entries are `(byte range, padding)` in logical byte
     /// order. Empty when no padding is active.
@@ -960,7 +957,7 @@ impl ShapeSpan {
         Self {
             level: unicode_bidi::Level::ltr(),
             words: Vec::default(),
-            decoration_spans: Vec::new(),
+            byte_range: 0..0,
             padding_spans: Vec::new(),
             padding_start: Vec::new(),
             padding_end: Vec::new(),
@@ -1295,97 +1292,6 @@ impl ShapeSpan {
             words.reverse();
         }
 
-        self.level = level;
-        self.words = words;
-
-        // Build decoration spans: one entry per user-level attr span that has
-        // decorations within this shape span's byte range.  Font metrics come from
-        // the primary font (first shaped glyph), following Pango convention.
-        self.decoration_spans.clear();
-
-        // Early-out: skip font lookup and span iteration when no decorations exist.
-        // For plain text (the common case) this is a single bool check.
-        let any_decoration = attrs_list.defaults().text_decoration.has_decoration()
-            || attrs_list.spans_iter().any(|(range, attr_owned)| {
-                let start = range.start.max(span_range.start);
-                let end = range.end.min(span_range.end);
-                start < end && attr_owned.as_attrs().text_decoration.has_decoration()
-            });
-
-        if any_decoration {
-            // Get font metrics once from the primary glyph of this shape span
-            let primary_metrics = self
-                .words
-                .iter()
-                .flat_map(|w| w.glyphs.first())
-                .next()
-                .and_then(|glyph| {
-                    font_system
-                        .get_font(glyph.font_id, glyph.font_weight)
-                        .map(|font| decoration_metrics(&font))
-                });
-
-            if let Some((ul_metrics, st_metrics, ascent)) = primary_metrics {
-                // Track which sub-ranges of span_range are covered by explicit spans
-                let mut covered_end = span_range.start;
-
-                for (range, attr_owned) in attrs_list.spans_iter() {
-                    // Compute intersection with our shape span's byte range
-                    let start = range.start.max(span_range.start);
-                    let end = range.end.min(span_range.end);
-                    if start >= end {
-                        continue;
-                    }
-
-                    // Check the gap before this span (covered by defaults)
-                    if covered_end < start {
-                        let default_attrs = attrs_list.defaults();
-                        if default_attrs.text_decoration.has_decoration() {
-                            self.decoration_spans.push((
-                                covered_end..start,
-                                GlyphDecorationData {
-                                    text_decoration: default_attrs.text_decoration,
-                                    underline_metrics: ul_metrics,
-                                    strikethrough_metrics: st_metrics,
-                                    ascent,
-                                },
-                            ));
-                        }
-                    }
-                    covered_end = end;
-
-                    let attrs = attr_owned.as_attrs();
-                    if attrs.text_decoration.has_decoration() {
-                        self.decoration_spans.push((
-                            start..end,
-                            GlyphDecorationData {
-                                text_decoration: attrs.text_decoration,
-                                underline_metrics: ul_metrics,
-                                strikethrough_metrics: st_metrics,
-                                ascent,
-                            },
-                        ));
-                    }
-                }
-
-                // Check trailing gap (covered by defaults)
-                if covered_end < span_range.end {
-                    let default_attrs = attrs_list.defaults();
-                    if default_attrs.text_decoration.has_decoration() {
-                        self.decoration_spans.push((
-                            covered_end..span_range.end,
-                            GlyphDecorationData {
-                                text_decoration: default_attrs.text_decoration,
-                                underline_metrics: ul_metrics,
-                                strikethrough_metrics: st_metrics,
-                                ascent,
-                            },
-                        ));
-                    }
-                }
-            }
-        }
-
         // Collect padding spans: one entry per user-level attr span (or the
         // defaults covering the gaps) that carries non-zero `SpanPadding`,
         // resolved to this shape span's byte range.
@@ -1449,8 +1355,109 @@ impl ShapeSpan {
             }
         }
 
+        self.level = level;
+        self.words = words;
+        self.byte_range = span_range;
+
         // Cache buffer for future reuse.
         font_system.shape_buffer.words = cached_words;
+    }
+
+    /// The decoration spans for this shape span, resolved from the current
+    /// attrs. Font metrics come from the primary font (first shaped glyph),
+    /// following Pango convention.
+    pub fn decorations(
+        &self,
+        attrs_list: &AttrsList,
+        font_system: &mut FontSystem,
+    ) -> Vec<(Range<usize>, GlyphDecorationData)> {
+        let span_range = self.byte_range.clone();
+        let mut decorations = Vec::new();
+
+        // Early-out: skip font lookup and span iteration when no decorations exist.
+        // For plain text (the common case) this is a single bool check.
+        let any_decoration = attrs_list.defaults().text_decoration.has_decoration()
+            || attrs_list.spans_iter().any(|(range, attr_owned)| {
+                let start = range.start.max(span_range.start);
+                let end = range.end.min(span_range.end);
+                start < end && attr_owned.as_attrs().text_decoration.has_decoration()
+            });
+
+        if any_decoration {
+            // Get font metrics once from the primary glyph of this shape span
+            let primary_metrics = self
+                .words
+                .iter()
+                .flat_map(|w| w.glyphs.first())
+                .next()
+                .and_then(|glyph| {
+                    font_system
+                        .get_font(glyph.font_id, glyph.font_weight)
+                        .map(|font| decoration_metrics(&font))
+                });
+
+            if let Some((ul_metrics, st_metrics, ascent)) = primary_metrics {
+                // Track which sub-ranges of span_range are covered by explicit spans
+                let mut covered_end = span_range.start;
+
+                for (range, attr_owned) in attrs_list.spans_iter() {
+                    // Compute intersection with our shape span's byte range
+                    let start = range.start.max(span_range.start);
+                    let end = range.end.min(span_range.end);
+                    if start >= end {
+                        continue;
+                    }
+
+                    // Check the gap before this span (covered by defaults)
+                    if covered_end < start {
+                        let default_attrs = attrs_list.defaults();
+                        if default_attrs.text_decoration.has_decoration() {
+                            decorations.push((
+                                covered_end..start,
+                                GlyphDecorationData {
+                                    text_decoration: default_attrs.text_decoration,
+                                    underline_metrics: ul_metrics,
+                                    strikethrough_metrics: st_metrics,
+                                    ascent,
+                                },
+                            ));
+                        }
+                    }
+                    covered_end = end;
+
+                    let attrs = attr_owned.as_attrs();
+                    if attrs.text_decoration.has_decoration() {
+                        decorations.push((
+                            start..end,
+                            GlyphDecorationData {
+                                text_decoration: attrs.text_decoration,
+                                underline_metrics: ul_metrics,
+                                strikethrough_metrics: st_metrics,
+                                ascent,
+                            },
+                        ));
+                    }
+                }
+
+                // Check trailing gap (covered by defaults)
+                if covered_end < span_range.end {
+                    let default_attrs = attrs_list.defaults();
+                    if default_attrs.text_decoration.has_decoration() {
+                        decorations.push((
+                            covered_end..span_range.end,
+                            GlyphDecorationData {
+                                text_decoration: default_attrs.text_decoration,
+                                underline_metrics: ul_metrics,
+                                strikethrough_metrics: st_metrics,
+                                ascent,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        decorations
     }
 }
 
@@ -1741,7 +1748,7 @@ impl ShapeLine {
             ShapeSpan {
                 level,
                 words: vec![word],
-                decoration_spans: Vec::new(),
+                byte_range: 0..0,
                 padding_spans: Vec::new(),
                 padding_start: Vec::new(),
                 padding_end: Vec::new(),
@@ -1883,6 +1890,7 @@ impl ShapeLine {
             &mut lines,
             match_mono_width,
             hinting,
+            &[],
         );
         lines
     }
@@ -2589,6 +2597,7 @@ impl ShapeLine {
         layout_lines: &mut Vec<LayoutLine>,
         match_mono_width: Option<f32>,
         hinting: Hinting,
+        span_decorations: &[Vec<(Range<usize>, GlyphDecorationData)>],
     ) {
         // For each visual line a list of  (span index,  and range of words in that span)
         // Note that a BiDi visual line could have multiple spans or parts of them
@@ -3188,7 +3197,7 @@ impl ShapeLine {
                     let deco_spans: &[(Range<usize>, GlyphDecorationData)] = if is_ellipsis {
                         &[]
                     } else {
-                        &self.spans[r.span].decoration_spans
+                        span_decorations.get(r.span).map_or(&[][..], Vec::as_slice)
                     };
                     // Cursor into deco_spans — advances forward as glyphs are
                     // emitted in byte order, giving amortized O(1) lookup.
