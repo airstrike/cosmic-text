@@ -82,6 +82,10 @@ harness = false
 name = "monospace_shaping"
 harness = false
 
+[[bench]]
+name = "decoration_toggle"
+harness = false
+
 [workspace]
 members = ["examples/*"]
 
