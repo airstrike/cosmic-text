@@ -3237,6 +3237,8 @@ impl ShapeLine {
                 x += alignment_correction;
             }
 
+            let x_offset = x;
+
             if hinting == Hinting::Enabled {
                 x = x.round();
             }
@@ -3540,6 +3542,7 @@ impl ShapeLine {
                 uses_base_line_height,
                 glyphs,
                 decorations,
+                x_offset,
             });
         }
 
@@ -3549,6 +3552,11 @@ impl ShapeLine {
             // determined by the default attrs' line height (e.g. when the
             // line is inside a span with its own metrics), falling back to
             // the buffer's base line height.
+            let empty_x = if self.rtl {
+                line_width + margin_left
+            } else {
+                margin_left
+            };
             layout_lines.push(LayoutLine {
                 w: 0.0,
                 max_ascent: 0.0,
@@ -3557,6 +3565,7 @@ impl ShapeLine {
                 uses_base_line_height: false,
                 glyphs: Vec::default(),
                 decorations: Vec::new(),
+                x_offset: empty_x,
             });
         }
 
