@@ -223,6 +223,7 @@ impl BufferLine {
         font_system: &mut FontSystem,
         tab_width: u16,
         direction: Direction,
+        font_size: f32,
     ) -> &ShapeLine {
         if self.shape_opt.is_unused() {
             let mut line = self
@@ -236,6 +237,7 @@ impl BufferLine {
                 self.shaping,
                 tab_width,
                 direction,
+                font_size,
             );
             self.shape_opt.set_used(line);
             self.layout_opt.set_unused();
@@ -272,7 +274,7 @@ impl BufferLine {
                 .layout_opt
                 .take_unused()
                 .unwrap_or_else(|| Vec::with_capacity(1));
-            self.shape(font_system, tab_width, direction);
+            self.shape(font_system, tab_width, direction, font_size);
             let attrs_list = &self.attrs_list;
             let shape = self.shape_opt.get().expect("shape not found");
             let span_decorations: Vec<_> = shape

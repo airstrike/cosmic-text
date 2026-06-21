@@ -28,6 +28,7 @@ fn stable_wrap() {
             Shaping::Advanced,
             8,
             Direction::Auto,
+            font_size,
         );
 
         let layout_unbounded = line.layout(

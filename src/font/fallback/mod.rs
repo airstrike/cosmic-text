@@ -201,6 +201,7 @@ pub struct FontFallbackIter<'a> {
     mono_matches: Option<Arc<MonoFontMatches>>,
     /// Index of the next candidate in the cached monospace ranking.
     mono_idx: usize,
+    opsz: Option<f32>,
 }
 
 impl<'a> FontFallbackIter<'a> {
@@ -219,6 +220,7 @@ impl<'a> FontFallbackIter<'a> {
         word: &'a str,
         ideal_weight: fontdb::Weight,
         attrs: &'a Attrs<'a>,
+        opsz: Option<f32>,
     ) -> Self {
         font_system
             .fallbacks
@@ -239,6 +241,7 @@ impl<'a> FontFallbackIter<'a> {
             attrs,
             mono_matches: None,
             mono_idx: 0,
+            opsz,
         }
     }
 
@@ -326,6 +329,7 @@ impl<'a> FontFallbackIter<'a> {
                     mono_matches,
                     self.word,
                     self.scripts,
+                    self.opsz,
                 )
             } else {
                 &mono_matches.ranked
@@ -335,7 +339,7 @@ impl<'a> FontFallbackIter<'a> {
             while self.mono_idx < ranking.len() {
                 let id = ranking[self.mono_idx].id;
                 self.mono_idx += 1;
-                if let Some(font) = self.font_system.get_font(id, self.ideal_weight) {
+                if let Some(font) = self.font_system.get_font(id, self.ideal_weight, self.opsz) {
                     return Some(font);
                 }
             }
@@ -347,9 +351,9 @@ impl<'a> FontFallbackIter<'a> {
         }
 
         if let Some(fallback_info) = self.font_system.monospace_fallbacks_buffer.pop_first() {
-            if let Some(font) = self
-                .font_system
-                .get_font(fallback_info.id, self.ideal_weight)
+            if let Some(font) =
+                self.font_system
+                    .get_font(fallback_info.id, self.ideal_weight, self.opsz)
             {
                 return Some(font);
             }
@@ -374,6 +378,7 @@ impl<'a> FontFallbackIter<'a> {
                             $m_key.id,
                             self.ideal_weight,
                             self.word,
+                            self.opsz,
                         );
 
                     supported_cp_count_opt.map(|supported_cp_count| {
@@ -399,7 +404,10 @@ impl<'a> FontFallbackIter<'a> {
                     break 'DEF_FAM;
                 }
                 (false, Some(m_key)) => {
-                    if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
+                    if let Some(font) =
+                        self.font_system
+                            .get_font(m_key.id, self.ideal_weight, self.opsz)
+                    {
                         return Some(font);
                     }
                     break 'DEF_FAM;
@@ -414,7 +422,8 @@ impl<'a> FontFallbackIter<'a> {
                         // Otherewise, add to fallbacks set
                         if fallback_info.codepoint_non_matches == Some(0) {
                             if let Some(font) =
-                                self.font_system.get_font(m_key.id, self.ideal_weight)
+                                self.font_system
+                                    .get_font(m_key.id, self.ideal_weight, self.opsz)
                             {
                                 return Some(font);
                             }
@@ -456,6 +465,7 @@ impl<'a> FontFallbackIter<'a> {
                                 m_key.id,
                                 self.ideal_weight,
                                 self.word,
+                                self.opsz,
                             );
                         if let Some(supported_cp_count) = supported_cp_count_opt {
                             let codepoint_non_matches =
@@ -477,9 +487,9 @@ impl<'a> FontFallbackIter<'a> {
             }
             // If default family is Monospace fallback to first monospaced font
             if let Some(fallback_info) = self.font_system.monospace_fallbacks_buffer.pop_first() {
-                if let Some(font) = self
-                    .font_system
-                    .get_font(fallback_info.id, self.ideal_weight)
+                if let Some(font) =
+                    self.font_system
+                        .get_font(fallback_info.id, self.ideal_weight, self.opsz)
                 {
                     return Some(font);
                 }
@@ -496,7 +506,10 @@ impl<'a> FontFallbackIter<'a> {
                 self.script_i.1 += 1;
                 for m_key in font_match_keys_iter(false) {
                     if self.face_contains_family(m_key.id, script_family) {
-                        if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
+                        if let Some(font) =
+                            self.font_system
+                                .get_font(m_key.id, self.ideal_weight, self.opsz)
+                        {
                             return Some(font);
                         }
                     }
@@ -519,7 +532,10 @@ impl<'a> FontFallbackIter<'a> {
             self.common_i += 1;
             for m_key in font_match_keys_iter(false) {
                 if self.face_contains_family(m_key.id, common_family) {
-                    if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
+                    if let Some(font) =
+                        self.font_system
+                            .get_font(m_key.id, self.ideal_weight, self.opsz)
+                    {
                         return Some(font);
                     }
                 }
@@ -537,7 +553,7 @@ impl<'a> FontFallbackIter<'a> {
                 .iter()
                 .all(|family_name| !self.face_contains_family(id, family_name))
             {
-                if let Some(font) = self.font_system.get_font(id, self.ideal_weight) {
+                if let Some(font) = self.font_system.get_font(id, self.ideal_weight, self.opsz) {
                     return Some(font);
                 }
             }

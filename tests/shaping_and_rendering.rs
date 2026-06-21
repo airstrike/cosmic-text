@@ -169,6 +169,7 @@ fn test_mixed_direction_paragraphs_do_not_panic() {
             Shaping::Advanced,
             8,
             Direction::Auto,
+            16.0,
         );
     }
 }
