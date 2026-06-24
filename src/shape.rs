@@ -893,10 +893,11 @@ impl ShapeWord {
             let attrs_start = attrs_list.get_span(word_range.start);
             // Only spans overlapping the word range can split its shaping run,
             // so check those instead of every span in the line.
-            attrs_list
-                .spans
-                .overlapping(&word_range)
-                .all(|(_, other_attrs)| attrs_start.compatible(&other_attrs.as_attrs()))
+            attrs_start.compatible(&attrs_list.defaults())
+                && attrs_list
+                    .spans
+                    .overlapping(&word_range)
+                    .all(|(_, other_attrs)| attrs_start.compatible(&other_attrs.as_attrs()))
         } {
             shaping.run(
                 &mut glyphs,
