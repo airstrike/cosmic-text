@@ -272,11 +272,14 @@ impl FontFeatures {
 /// Padding around a span's content, in pixels.
 ///
 /// Uses logical directions (`start`/`end`) so layout can resolve them
-/// according to the span's `BiDi` direction.
+/// according to the span's `BiDi` direction. `top`/`bottom` inflate the
+/// line's ascent/descent around the span's glyphs.
 #[derive(Clone, Copy, Debug)]
 pub struct SpanPadding {
     pub start: f32,
     pub end: f32,
+    pub top: f32,
+    pub bottom: f32,
 }
 
 impl SpanPadding {
@@ -284,16 +287,23 @@ impl SpanPadding {
     pub const ZERO: Self = Self {
         start: 0.0,
         end: 0.0,
+        top: 0.0,
+        bottom: 0.0,
     };
 
-    /// Create padding with explicit values for each side.
+    /// Create horizontal padding with explicit values for each side.
     pub const fn new(start: f32, end: f32) -> Self {
-        Self { start, end }
+        Self {
+            start,
+            end,
+            top: 0.0,
+            bottom: 0.0,
+        }
     }
 
-    /// Create padding with the same value on both sides.
+    /// Create horizontal padding with the same value on both sides.
     pub const fn uniform(px: f32) -> Self {
-        Self { start: px, end: px }
+        Self::new(px, px)
     }
 
     /// Start (inline-start) padding in pixels.
@@ -304,6 +314,16 @@ impl SpanPadding {
     /// End (inline-end) padding in pixels.
     pub const fn end(&self) -> f32 {
         self.end
+    }
+
+    /// Top padding in pixels.
+    pub const fn top(&self) -> f32 {
+        self.top
+    }
+
+    /// Bottom padding in pixels.
+    pub const fn bottom(&self) -> f32 {
+        self.bottom
     }
 }
 
@@ -316,7 +336,10 @@ impl PartialEq for SpanPadding {
                 a == b
             }
         }
-        nan_eq(self.start, other.start) && nan_eq(self.end, other.end)
+        nan_eq(self.start, other.start)
+            && nan_eq(self.end, other.end)
+            && nan_eq(self.top, other.top)
+            && nan_eq(self.bottom, other.bottom)
     }
 }
 
@@ -337,6 +360,8 @@ impl Hash for SpanPadding {
 
         canonical_bits(self.start).hash(hasher);
         canonical_bits(self.end).hash(hasher);
+        canonical_bits(self.top).hash(hasher);
+        canonical_bits(self.bottom).hash(hasher);
     }
 }
 

@@ -751,6 +751,8 @@ impl ShapeGlyph {
             cache_key_flags: self.cache_key_flags,
             optical_size: self.optical_size,
             font_variations: self.font_variations.clone(),
+            padding_start: 0.0,
+            padding_end: 0.0,
         }
     }
 
@@ -1054,18 +1056,21 @@ impl ShapeSpan {
         lead + mid + trail
     }
 
-    /// The word's horizontal padding boundaries as `(after_idx, px)` pairs
-    /// for layout: `after_idx` is the index of the word's glyph (in stored,
-    /// i.e. x-stream, order) *after which* the boundary's padding is
-    /// emitted; `usize::MAX` denotes the position before the word's first
-    /// glyph.
+    /// The word's horizontal padding boundaries as `(after_idx, px,
+    /// owned_by_next)` triples for layout: `after_idx` is the index of the
+    /// word's glyph (in stored, i.e. x-stream, order) *after which* the
+    /// boundary's padding is emitted; `usize::MAX` denotes the position
+    /// before the word's first glyph. `owned_by_next` tells whether the
+    /// padding belongs to the sub-range on the glyph after the gap (reported
+    /// as that glyph's [`LayoutGlyph::padding_start`]) or the one before it
+    /// (reported as that glyph's [`LayoutGlyph::padding_end`]).
     ///
     /// A boundary at byte `b` is emitted after the last glyph whose cluster
     /// lies on the lower-byte side of `b`, which places the padding between
     /// the two adjacent clusters at the boundary. If `b` falls strictly
     /// inside a single glyph cluster (e.g. a ligature), the padding is
     /// emitted after that cluster — sub-cluster precision is not tracked.
-    fn word_pad_emits(&self, word_idx: usize, congruent: bool) -> Vec<(usize, f32)> {
+    fn word_pad_emits(&self, word_idx: usize, congruent: bool) -> Vec<(usize, f32, bool)> {
         if !self.has_padding() {
             return Vec::new();
         }
@@ -1111,7 +1116,9 @@ impl ShapeSpan {
             } else {
                 boundary_after(*b)
             };
-            emits.push((after, *px));
+            // The sub-range starting at `b` lies after the gap in stream
+            // order when congruent, before it when incongruent.
+            emits.push((after, *px, congruent));
         }
         // `end` boundaries at byte `b` belong to the word when `ws < b <= we`.
         for (b, px) in &self.padding_end {
@@ -1130,7 +1137,9 @@ impl ShapeSpan {
             } else {
                 boundary_after(*b)
             };
-            emits.push((after, *px));
+            // The sub-range ending at `b` lies before the gap in stream
+            // order when congruent, after it when incongruent.
+            emits.push((after, *px, !congruent));
         }
         emits
     }
@@ -3276,7 +3285,18 @@ impl ShapeLine {
                     // Cursor into deco_spans — advances forward as glyphs are
                     // emitted in byte order, giving amortized O(1) lookup.
                     let mut deco_cursor: usize = 0;
+                    // Cursors into padding_spans for top/bottom padding lookup.
+                    // The forward cursor is used when the emitted glyph byte
+                    // offsets ascend (congruent spans), the backward cursor
+                    // when they descend (incongruent spans).
+                    let pad_spans: &[(Range<usize>, SpanPadding)] = if is_ellipsis {
+                        &[]
+                    } else {
+                        &self.spans[r.span].padding_spans
+                    };
                     let congruent = is_ellipsis || self.rtl == r.level.is_rtl();
+                    let mut pad_cursor = 0usize;
+                    let mut pad_cursor_desc = pad_spans.len();
                     // If ending_glyph is not 0 we need to include glyphs from the ending_word
                     #[allow(clippy::needless_range_loop)]
                     for i in r.start.word..r.end.word + usize::from(r.end.glyph != 0) {
@@ -3289,12 +3309,12 @@ impl ShapeLine {
                         };
 
                         // Horizontal padding boundaries inside this word, as
-                        // (after_idx, px) pairs: the padding is emitted after
-                        // the word's glyph at `after_idx` (in stored order),
-                        // which places it between the two adjacent clusters at
-                        // the boundary. `usize::MAX` denotes the position
-                        // before the word's first glyph.
-                        let pad_emits: Vec<(usize, f32)> =
+                        // (after_idx, px, owned_by_next) triples: the padding
+                        // is emitted after the word's glyph at `after_idx` (in
+                        // stored order), which places it between the two
+                        // adjacent clusters at the boundary. `usize::MAX`
+                        // denotes the position before the word's first glyph.
+                        let pad_emits: Vec<(usize, f32, bool)> =
                             if is_ellipsis || included_glyphs.is_empty() {
                                 Vec::new()
                             } else {
@@ -3305,15 +3325,23 @@ impl ShapeLine {
                         // Padding emitted before the word's first glyph, only
                         // when this range contains that glyph (otherwise it
                         // stays with the visual line that does).
-                        let mut pending_pad = if first_gi == 0 {
-                            pad_emits
-                                .iter()
-                                .filter(|(after, _)| *after == usize::MAX)
-                                .map(|(_, px)| *px)
-                                .sum::<f32>()
-                        } else {
-                            0.0
-                        };
+                        let mut pending_pad = 0.0;
+                        // The part of `pending_pad` owned by the next glyph,
+                        // reported as its `padding_start`.
+                        let mut pending_pad_start = 0.0;
+                        if first_gi == 0 {
+                            for (after, px, owned_by_next) in &pad_emits {
+                                if *after != usize::MAX {
+                                    continue;
+                                }
+                                pending_pad += px;
+                                if *owned_by_next {
+                                    pending_pad_start += px;
+                                } else if let Some(prev) = glyphs.last_mut() {
+                                    prev.padding_end += px;
+                                }
+                            }
+                        }
 
                         for (gi, glyph) in included_glyphs.iter().enumerate() {
                             if pending_pad != 0.0 {
@@ -3401,6 +3429,7 @@ impl ShapeLine {
                                     layout_glyph.end = boundary;
                                 }
                             }
+                            layout_glyph.padding_start = pending_pad_start;
                             glyphs.push(layout_glyph);
 
                             if deco_cursor >= deco_spans.len()
@@ -3441,17 +3470,63 @@ impl ShapeLine {
                                 *x += x_advance;
                             }
                             *y += y_advance;
-                            *max_ascent = max_ascent.max(glyph_font_size * glyph.ascent);
-                            *max_descent = max_descent.max(glyph_font_size * glyph.descent);
+                            // `SpanPadding`'s top/bottom inflate this glyph's
+                            // contribution to the line's ascent/descent.
+                            let (top_pad, bottom_pad) = if pad_spans.is_empty() {
+                                (0.0, 0.0)
+                            } else if congruent {
+                                // Byte offsets ascend in stream order.
+                                while pad_cursor < pad_spans.len()
+                                    && pad_spans[pad_cursor].0.end <= glyph.start
+                                {
+                                    pad_cursor += 1;
+                                }
+                                match pad_spans.get(pad_cursor) {
+                                    Some((range, padding)) if range.start <= glyph.start => {
+                                        (padding.top, padding.bottom)
+                                    }
+                                    _ => (0.0, 0.0),
+                                }
+                            } else {
+                                // Byte offsets descend in stream order.
+                                while pad_cursor_desc > 0
+                                    && pad_spans[pad_cursor_desc - 1].0.start > glyph.start
+                                {
+                                    pad_cursor_desc -= 1;
+                                }
+                                if pad_cursor_desc > 0 {
+                                    let (range, padding) = &pad_spans[pad_cursor_desc - 1];
+                                    if range.start <= glyph.start && glyph.start < range.end {
+                                        (padding.top, padding.bottom)
+                                    } else {
+                                        (0.0, 0.0)
+                                    }
+                                } else {
+                                    (0.0, 0.0)
+                                }
+                            };
+                            *max_ascent = max_ascent.max(glyph_font_size * glyph.ascent + top_pad);
+                            *max_descent =
+                                max_descent.max(glyph_font_size * glyph.descent + bottom_pad);
 
                             // Queue the padding boundaries that fall after
                             // this glyph so they are emitted (before the next
-                            // glyph's advance) on the same visual line.
-                            pending_pad = pad_emits
-                                .iter()
-                                .filter(|(after, _)| *after == first_gi + gi)
-                                .map(|(_, px)| *px)
-                                .sum::<f32>();
+                            // glyph's advance) on the same visual line. The
+                            // part owned by this glyph is its `padding_end`;
+                            // the rest is the next glyph's `padding_start`.
+                            pending_pad = 0.0;
+                            pending_pad_start = 0.0;
+                            for (after, px, owned_by_next) in &pad_emits {
+                                if *after != first_gi + gi {
+                                    continue;
+                                }
+                                pending_pad += px;
+                                if *owned_by_next {
+                                    pending_pad_start += px;
+                                } else if let Some(last) = glyphs.last_mut() {
+                                    last.padding_end += px;
+                                }
+                            }
                         }
                         // Emit whatever was queued after the word's last
                         // included glyph (this includes the word's trailing
@@ -3459,6 +3534,14 @@ impl ShapeLine {
                         // glyph).
                         if pending_pad != 0.0 {
                             *x += if self.rtl { -pending_pad } else { pending_pad };
+                            // Padding owned by a glyph past the end of the
+                            // word's included glyphs is reported on the last
+                            // emitted glyph instead.
+                            if pending_pad_start != 0.0 {
+                                if let Some(last) = glyphs.last_mut() {
+                                    last.padding_end += pending_pad_start;
+                                }
+                            }
                         }
                     }
                 }

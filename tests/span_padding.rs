@@ -20,6 +20,8 @@
 //!   RTL line).
 //! - Across a wrap, each padding boundary is emitted on the visual line that
 //!   contains the glyph after which it is placed.
+//! - `top`/`bottom` padding inflates the containing glyph's contribution to
+//!   the line's `max_ascent`/`max_descent`.
 
 use cosmic_text::{
     fontdb, Align, Attrs, Buffer, Direction, Ellipsize, FontSystem, Metrics, Shaping, SpanPadding,
@@ -204,6 +206,71 @@ fn ltr_start_end_padding_widens_line() {
         assert_close(p.w, b.w, "glyph width");
         assert_close(p.x - b.x, 5.0, "glyph shift");
     }
+}
+
+#[test]
+fn ltr_top_bottom_padding_inflates_line_height() {
+    let text = "hi";
+    let base = layout_parts(
+        &[(text, SpanPadding::ZERO)],
+        Wrap::None,
+        Some(500.0),
+        Direction::Auto,
+    );
+    let pad = layout_parts(
+        &[(
+            text,
+            SpanPadding {
+                top: 2.0,
+                bottom: 3.0,
+                ..SpanPadding::ZERO
+            },
+        )],
+        Wrap::None,
+        Some(500.0),
+        Direction::Auto,
+    );
+    assert_eq!(pad.len(), 1);
+    assert_close(pad[0].w, base[0].w, "line width");
+    assert_close(pad[0].max_ascent, base[0].max_ascent + 2.0, "max ascent");
+    assert_close(pad[0].max_descent, base[0].max_descent + 3.0, "max descent");
+}
+
+#[test]
+fn top_padding_of_partial_span_inflates_line_height() {
+    // "b a": only the "a" gets top padding. With the bundled Inter font both
+    // lowercase glyphs report the same ascent (the font's ascender), which is
+    // also the baseline line's max ascent — so the padded line's ascent is
+    // exactly baseline + 50, proving the padding was attributed to the
+    // spanned glyph (not the whole line).
+    let base = layout_parts(
+        &[("b a", SpanPadding::ZERO)],
+        Wrap::None,
+        Some(500.0),
+        Direction::Auto,
+    );
+    let pad = layout_parts(
+        &[
+            ("b ", SpanPadding::ZERO),
+            (
+                "a",
+                SpanPadding {
+                    top: 50.0,
+                    ..SpanPadding::ZERO
+                },
+            ),
+        ],
+        Wrap::None,
+        Some(500.0),
+        Direction::Auto,
+    );
+    assert!(
+        pad[0].max_ascent > base[0].max_ascent,
+        "ascent should inflate"
+    );
+    assert_close(pad[0].max_ascent, base[0].max_ascent + 50.0, "max ascent");
+    // No bottom padding.
+    assert_close(pad[0].max_descent, base[0].max_descent, "max descent");
 }
 
 #[test]
