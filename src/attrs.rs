@@ -306,6 +306,16 @@ impl SpanPadding {
         Self::new(px, px)
     }
 
+    /// Create padding with the same value on all four sides.
+    pub const fn all(px: f32) -> Self {
+        Self {
+            start: px,
+            end: px,
+            top: px,
+            bottom: px,
+        }
+    }
+
     /// Start (inline-start) padding in pixels.
     pub const fn start(&self) -> f32 {
         self.start

@@ -751,8 +751,7 @@ impl ShapeGlyph {
             cache_key_flags: self.cache_key_flags,
             optical_size: self.optical_size,
             font_variations: self.font_variations.clone(),
-            padding_start: 0.0,
-            padding_end: 0.0,
+            padding: SpanPadding::ZERO,
         }
     }
 
@@ -1063,8 +1062,8 @@ impl ShapeSpan {
     /// boundary's padding is emitted; `usize::MAX` denotes the position
     /// before the word's first glyph. `owned_by_next` tells whether the
     /// padding belongs to the sub-range on the glyph after the gap (reported
-    /// as that glyph's [`LayoutGlyph::padding_start`]) or the one before it
-    /// (reported as that glyph's [`LayoutGlyph::padding_end`]).
+    /// as that glyph's [`LayoutGlyph::padding`] start) or the one before it
+    /// (reported as that glyph's [`LayoutGlyph::padding`] end).
     ///
     /// A boundary at byte `b` is emitted after the last glyph whose cluster
     /// lies on the lower-byte side of `b`, which places the padding between
@@ -3328,7 +3327,7 @@ impl ShapeLine {
                         // stays with the visual line that does).
                         let mut pending_pad = 0.0;
                         // The part of `pending_pad` owned by the next glyph,
-                        // reported as its `padding_start`.
+                        // reported as its `padding.start`.
                         let mut pending_pad_start = 0.0;
                         if first_gi == 0 {
                             for (after, px, owned_by_next) in &pad_emits {
@@ -3339,7 +3338,7 @@ impl ShapeLine {
                                 if *owned_by_next {
                                     pending_pad_start += px;
                                 } else if let Some(prev) = glyphs.last_mut() {
-                                    prev.padding_end += px;
+                                    prev.padding.end += px;
                                 }
                             }
                         }
@@ -3430,7 +3429,47 @@ impl ShapeLine {
                                     layout_glyph.end = boundary;
                                 }
                             }
-                            layout_glyph.padding_start = pending_pad_start;
+                            // `SpanPadding`'s top/bottom inflate this glyph's
+                            // contribution to the line's ascent/descent.
+                            let (top_pad, bottom_pad) = if pad_spans.is_empty() {
+                                (0.0, 0.0)
+                            } else if congruent {
+                                // Byte offsets ascend in stream order.
+                                while pad_cursor < pad_spans.len()
+                                    && pad_spans[pad_cursor].0.end <= glyph.start
+                                {
+                                    pad_cursor += 1;
+                                }
+                                match pad_spans.get(pad_cursor) {
+                                    Some((range, padding)) if range.start <= glyph.start => {
+                                        (padding.top, padding.bottom)
+                                    }
+                                    _ => (0.0, 0.0),
+                                }
+                            } else {
+                                // Byte offsets descend in stream order.
+                                while pad_cursor_desc > 0
+                                    && pad_spans[pad_cursor_desc - 1].0.start > glyph.start
+                                {
+                                    pad_cursor_desc -= 1;
+                                }
+                                if pad_cursor_desc > 0 {
+                                    let (range, padding) = &pad_spans[pad_cursor_desc - 1];
+                                    if range.start <= glyph.start && glyph.start < range.end {
+                                        (padding.top, padding.bottom)
+                                    } else {
+                                        (0.0, 0.0)
+                                    }
+                                } else {
+                                    (0.0, 0.0)
+                                }
+                            };
+                            layout_glyph.padding = SpanPadding {
+                                start: pending_pad_start,
+                                end: 0.0,
+                                top: top_pad,
+                                bottom: bottom_pad,
+                            };
                             glyphs.push(layout_glyph);
 
                             if deco_cursor >= deco_spans.len()
@@ -3471,41 +3510,6 @@ impl ShapeLine {
                                 *x += x_advance;
                             }
                             *y += y_advance;
-                            // `SpanPadding`'s top/bottom inflate this glyph's
-                            // contribution to the line's ascent/descent.
-                            let (top_pad, bottom_pad) = if pad_spans.is_empty() {
-                                (0.0, 0.0)
-                            } else if congruent {
-                                // Byte offsets ascend in stream order.
-                                while pad_cursor < pad_spans.len()
-                                    && pad_spans[pad_cursor].0.end <= glyph.start
-                                {
-                                    pad_cursor += 1;
-                                }
-                                match pad_spans.get(pad_cursor) {
-                                    Some((range, padding)) if range.start <= glyph.start => {
-                                        (padding.top, padding.bottom)
-                                    }
-                                    _ => (0.0, 0.0),
-                                }
-                            } else {
-                                // Byte offsets descend in stream order.
-                                while pad_cursor_desc > 0
-                                    && pad_spans[pad_cursor_desc - 1].0.start > glyph.start
-                                {
-                                    pad_cursor_desc -= 1;
-                                }
-                                if pad_cursor_desc > 0 {
-                                    let (range, padding) = &pad_spans[pad_cursor_desc - 1];
-                                    if range.start <= glyph.start && glyph.start < range.end {
-                                        (padding.top, padding.bottom)
-                                    } else {
-                                        (0.0, 0.0)
-                                    }
-                                } else {
-                                    (0.0, 0.0)
-                                }
-                            };
                             *max_ascent = max_ascent.max(glyph_font_size * glyph.ascent + top_pad);
                             *max_descent =
                                 max_descent.max(glyph_font_size * glyph.descent + bottom_pad);
@@ -3513,8 +3517,8 @@ impl ShapeLine {
                             // Queue the padding boundaries that fall after
                             // this glyph so they are emitted (before the next
                             // glyph's advance) on the same visual line. The
-                            // part owned by this glyph is its `padding_end`;
-                            // the rest is the next glyph's `padding_start`.
+                            // part owned by this glyph is its `padding.end`;
+                            // the rest is the next glyph's `padding.start`.
                             pending_pad = 0.0;
                             pending_pad_start = 0.0;
                             for (after, px, owned_by_next) in &pad_emits {
@@ -3525,7 +3529,7 @@ impl ShapeLine {
                                 if *owned_by_next {
                                     pending_pad_start += px;
                                 } else if let Some(last) = glyphs.last_mut() {
-                                    last.padding_end += px;
+                                    last.padding.end += px;
                                 }
                             }
                         }
@@ -3540,7 +3544,7 @@ impl ShapeLine {
                             // emitted glyph instead.
                             if pending_pad_start != 0.0 {
                                 if let Some(last) = glyphs.last_mut() {
-                                    last.padding_end += pending_pad_start;
+                                    last.padding.end += pending_pad_start;
                                 }
                             }
                         }
