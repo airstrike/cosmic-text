@@ -697,10 +697,8 @@ fn centered_alignment_includes_padding() {
 
 #[test]
 fn ellipsize_with_padding_smoke() {
-    // Documented approximation: the ellipsize fit calculation ignores the
-    // overflowing word's padding; the smoke test only checks that layout
-    // produces a sane ellipsized line (one line, ellipsis glyph present,
-    // within the width).
+    // The smoke test only checks that layout produces a sane ellipsized line
+    // (one line, ellipsis glyph present, within the width).
     let lines = layout_ellipsized(
         &[
             ("hello ", SpanPadding::ZERO),
@@ -716,6 +714,27 @@ fn ellipsize_with_padding_smoke() {
         line.glyphs.iter().any(|g| g.start == g.end),
         "expected an ellipsis glyph"
     );
+}
+
+#[test]
+fn ellipsize_counts_padding_of_the_overflowing_word() {
+    // A single padded word that overflows is split glyph by glyph; its start
+    // padding is emitted before the first fitted glyph, so the fit must count
+    // it or the ellipsized line overflows by the padding.
+    for width in [40.0, 50.0, 60.0, 70.0] {
+        let lines = layout_ellipsized(&[("abcdefghijkl", SpanPadding::new(20.0, 0.0))], width);
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        let right_edge = line.glyphs.iter().map(|g| g.x + g.w).fold(0.0f32, f32::max);
+        assert!(
+            right_edge <= width + EPS,
+            "right edge {right_edge} > {width}"
+        );
+        assert!(
+            line.glyphs.iter().any(|g| g.start == g.end),
+            "expected an ellipsis glyph"
+        );
+    }
 }
 
 #[test]

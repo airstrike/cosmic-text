@@ -1993,15 +1993,31 @@ impl ShapeLine {
         currently_used_width: f32,
         total_available_width: f32,
         forward: bool,
+        pad_emits: &[(usize, f32, bool)],
     ) -> (usize, f32) {
         let mut glyphs_w = 0.0;
         let (start_glyph_pos, end_glyph_pos) =
             Self::get_glyph_start_end(word, start, span_index, word_idx, direction, congruent);
 
+        // Span padding advances layout during positioning, so the fit math
+        // must count it too or ellipsized lines overflow their width. Layout
+        // emits the boundaries placed after each included glyph, plus those
+        // before the word's first glyph when that glyph is included (see
+        // `ShapeSpan::word_pad_emits`), whichever end the fit grows from.
+        let glyph_pad = |glyph_idx: usize| -> f32 {
+            pad_emits
+                .iter()
+                .filter(|(after, _, _)| {
+                    *after == glyph_idx || (glyph_idx == 0 && *after == usize::MAX)
+                })
+                .map(|(_, px, _)| *px)
+                .sum()
+        };
+
         if forward {
             let mut glyph_end = start_glyph_pos;
             for glyph_idx in start_glyph_pos..end_glyph_pos {
-                let g_w = word.glyphs[glyph_idx].width(font_size);
+                let g_w = word.glyphs[glyph_idx].width(font_size) + glyph_pad(glyph_idx);
                 if currently_used_width + glyphs_w + g_w > total_available_width {
                     break;
                 }
@@ -2012,7 +2028,7 @@ impl ShapeLine {
         } else {
             let mut glyph_end = word.glyphs.len();
             for glyph_idx in (start_glyph_pos..end_glyph_pos).rev() {
-                let g_w = word.glyphs[glyph_idx].width(font_size);
+                let g_w = word.glyphs[glyph_idx].width(font_size) + glyph_pad(glyph_idx);
                 if currently_used_width + glyphs_w + g_w > total_available_width {
                     break;
                 }
@@ -2226,6 +2242,7 @@ impl ShapeLine {
                         total_w + word_range_width,
                         available,
                         word_forward,
+                        &span.word_pad_emits(word_idx, congruent),
                     );
 
                     let (start_pos, end_pos) = if word_forward {
