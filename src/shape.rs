@@ -2645,45 +2645,18 @@ impl ShapeLine {
         }
     }
 
-    pub fn layout_to_buffer(
+    fn wrap_lines(
         &self,
-        scratch: &mut ShapeBuffer,
         font_size: f32,
         width_opt: Option<f32>,
         wrap: Wrap,
         ellipsize: Ellipsize,
-        align: Option<Align>,
-        layout_lines: &mut Vec<LayoutLine>,
-        match_mono_width: Option<f32>,
-        hinting: Hinting,
-        span_decorations: &[Vec<(Range<usize>, GlyphDecorationData)>],
-        attrs_list: &AttrsList,
-        margin_left: f32,
+        visual_lines: &mut Vec<VisualLine>,
+        cached_visual_lines: &mut Vec<VisualLine>,
     ) {
-        // Reduce available width by margin_left for wrapping
-        let width_opt = width_opt.map(|w| (w - margin_left).max(0.0));
-        // Glyphs are emitted mostly in byte order, so the current color run
-        // resolves consecutive glyphs with one lookup; BiDi reordering only
-        // costs extra lookups at direction changes.
-        let mut color_run: Option<(Range<usize>, Option<Color>)> = None;
-
-        // For each visual line a list of  (span index,  and range of words in that span)
-        // Note that a BiDi visual line could have multiple spans or parts of them
-        // let mut vl_range_of_spans = Vec::with_capacity(1);
-        let mut visual_lines = mem::take(&mut scratch.visual_lines);
-        let mut cached_visual_lines = mem::take(&mut scratch.cached_visual_lines);
-        cached_visual_lines.clear();
         cached_visual_lines.extend(visual_lines.drain(..).map(|mut l| {
             l.clear();
             l
-        }));
-
-        // Cache glyph sets in reverse order so they will ideally be reused in exactly the same lines.
-        let mut cached_glyph_sets = mem::take(&mut scratch.glyph_sets);
-        cached_glyph_sets.clear();
-        cached_glyph_sets.extend(layout_lines.drain(..).rev().map(|mut v| {
-            v.glyphs.clear();
-            v.glyphs
         }));
 
         // This would keep the maximum number of spans that would fit on a visual line
@@ -3169,6 +3142,111 @@ impl ShapeLine {
             cached_visual_lines.push(current_visual_line);
         } else {
             visual_lines.push(current_visual_line);
+        }
+    }
+
+    /// Find a narrower word-wrap measure that preserves the original line
+    /// count. These probes reuse the shaped words and visual-range scratch.
+    /// Glyph placement and alignment still use the caller's full width.
+    fn balance_lines(
+        &self,
+        font_size: f32,
+        width: f32,
+        lines: &mut Vec<VisualLine>,
+        spare: &mut Vec<VisualLine>,
+    ) {
+        let count = lines.len();
+        if !(2..=6).contains(&count) || lines.iter().any(|line| line.w > width) {
+            return;
+        }
+
+        let mut lower = 0.0;
+        let mut upper = width;
+        let mut last = upper;
+        for _ in 0..12 {
+            if upper - lower <= 0.5 {
+                break;
+            }
+            last = lower + (upper - lower) / 2.0;
+            self.wrap_lines(
+                font_size,
+                Some(last),
+                Wrap::Word,
+                Ellipsize::None,
+                lines,
+                spare,
+            );
+            if lines.len() == count && lines.iter().all(|line| line.w <= last) {
+                upper = last;
+            } else {
+                lower = last;
+            }
+        }
+        if last != upper {
+            self.wrap_lines(
+                font_size,
+                Some(upper),
+                Wrap::Word,
+                Ellipsize::None,
+                lines,
+                spare,
+            );
+        }
+    }
+
+    pub fn layout_to_buffer(
+        &self,
+        scratch: &mut ShapeBuffer,
+        font_size: f32,
+        width_opt: Option<f32>,
+        wrap: Wrap,
+        ellipsize: Ellipsize,
+        align: Option<Align>,
+        layout_lines: &mut Vec<LayoutLine>,
+        match_mono_width: Option<f32>,
+        hinting: Hinting,
+        span_decorations: &[Vec<(Range<usize>, GlyphDecorationData)>],
+        attrs_list: &AttrsList,
+        margin_left: f32,
+    ) {
+        // Reduce available width by margin_left for wrapping
+        let width_opt = width_opt.map(|w| (w - margin_left).max(0.0));
+        // Glyphs are emitted mostly in byte order, so the current color run
+        // resolves consecutive glyphs with one lookup; BiDi reordering only
+        // costs extra lookups at direction changes.
+        let mut color_run: Option<(Range<usize>, Option<Color>)> = None;
+
+        // For each visual line a list of  (span index,  and range of words in that span)
+        // Note that a BiDi visual line could have multiple spans or parts of them
+        // let mut vl_range_of_spans = Vec::with_capacity(1);
+        let mut visual_lines = mem::take(&mut scratch.visual_lines);
+        let mut cached_visual_lines = mem::take(&mut scratch.cached_visual_lines);
+        cached_visual_lines.clear();
+        // Cache glyph sets in reverse order so they will ideally be reused in exactly the same lines.
+        let mut cached_glyph_sets = mem::take(&mut scratch.glyph_sets);
+        cached_glyph_sets.clear();
+        cached_glyph_sets.extend(layout_lines.drain(..).rev().map(|mut v| {
+            v.glyphs.clear();
+            v.glyphs
+        }));
+
+        self.wrap_lines(
+            font_size,
+            width_opt,
+            wrap,
+            ellipsize,
+            &mut visual_lines,
+            &mut cached_visual_lines,
+        );
+        if wrap == Wrap::Balanced && ellipsize == Ellipsize::None {
+            if let Some(width) = width_opt.filter(|w| w.is_finite() && *w > 0.0) {
+                self.balance_lines(
+                    font_size,
+                    width,
+                    &mut visual_lines,
+                    &mut cached_visual_lines,
+                );
+            }
         }
 
         // Create the LayoutLines using the ranges inside visual lines

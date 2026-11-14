@@ -199,6 +199,9 @@ pub enum Wrap {
     Glyph,
     /// Wraps at the word level
     Word,
+    /// Balances word-wrapped paragraphs of two to six lines without adding lines.
+    /// Longer and ellipsized paragraphs retain ordinary word wrapping.
+    Balanced,
     /// Wraps at the word level, or fallback to glyph level if a word can't fit on a line by itself
     WordOrGlyph,
 }
@@ -208,6 +211,7 @@ impl Display for Wrap {
         match self {
             Self::None => write!(f, "No Wrap"),
             Self::Word => write!(f, "Word Wrap"),
+            Self::Balanced => write!(f, "Balanced Word Wrap"),
             Self::WordOrGlyph => write!(f, "Word Wrap or Character"),
             Self::Glyph => write!(f, "Character"),
         }
