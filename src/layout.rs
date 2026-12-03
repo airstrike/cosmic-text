@@ -5,7 +5,7 @@ use core::fmt::Display;
 use core::ops::Range;
 
 use crate::{
-    math, CacheKey, CacheKeyFlags, Color, FontVariations, GlyphDecorationData, LayoutRun,
+    math, CacheKey, CacheKeyFlags, Color, FontVariations, GlyphDecorationData, LayoutRun, Leader,
     OpticalSize,
 };
 #[cfg(not(feature = "std"))]
@@ -73,6 +73,9 @@ pub struct LayoutGlyph {
     pub optical_size: OpticalSize,
     /// Font variation axis settings
     pub font_variations: FontVariations,
+    /// What fills a tab glyph's advance: its stop's leader. Every other
+    /// glyph carries [`Leader::None`].
+    pub leader: Leader,
 }
 
 /// A span of consecutive glyphs sharing the same text decoration.

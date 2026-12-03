@@ -3,11 +3,11 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::fallback::FontFallbackIter;
-use crate::tab::Ruler;
+use crate::tab::{Ruler, Segment};
 use crate::{
     math, Align, Attrs, AttrsList, CacheKeyFlags, Color, DecorationMetrics, DecorationSpan,
     Ellipsize, EllipsizeHeightLimit, Family, Font, FontSystem, FontVariations, GlyphDecorationData,
-    Hinting, LayoutGlyph, LayoutLine, Metrics, OpticalSize, SpanPadding, TabStop, Wrap,
+    Hinting, LayoutGlyph, LayoutLine, Leader, Metrics, OpticalSize, SpanPadding, TabStop, Wrap,
 };
 #[cfg(not(feature = "std"))]
 use alloc::{format, vec, vec::Vec};
@@ -752,6 +752,7 @@ impl ShapeGlyph {
             cache_key_flags: self.cache_key_flags,
             optical_size: self.optical_size,
             font_variations: self.font_variations.clone(),
+            leader: Leader::None,
         }
     }
 
@@ -977,6 +978,9 @@ pub struct ShapeSpan {
     /// The indices of the words that are a tab, ascending. A tab is shaped
     /// as a space; its advance is set at layout, from the row it lands on.
     tabs: Vec<usize>,
+    /// Each word holding a `.`, ascending, with the byte offset of its
+    /// first one, where a decimal tab stop aligns the text after a tab.
+    points: Vec<(usize, usize)>,
 }
 
 impl ShapeSpan {
@@ -992,7 +996,31 @@ impl ShapeSpan {
             padding_start: Vec::new(),
             padding_end: Vec::new(),
             tabs: Vec::new(),
+            points: Vec::new(),
         }
+    }
+
+    /// The width of `glyphs`, a run of the word at `word_idx`, before the
+    /// word's first `.`, when the run holds it.
+    fn point(&self, word_idx: usize, glyphs: &[ShapeGlyph], font_size: f32) -> Option<f32> {
+        let index = self
+            .points
+            .binary_search_by_key(&word_idx, |(word, _)| *word)
+            .ok()?;
+        let byte = self.points[index].1;
+        if !glyphs
+            .iter()
+            .any(|glyph| glyph.start <= byte && byte < glyph.end)
+        {
+            return None;
+        }
+        Some(
+            glyphs
+                .iter()
+                .filter(|glyph| glyph.end <= byte)
+                .map(|glyph| glyph.width(font_size))
+                .sum(),
+        )
     }
 
     /// Whether the word at `word_idx` is a tab.
@@ -1349,7 +1377,15 @@ impl ShapeSpan {
         }
 
         self.tabs.clear();
+        self.points.clear();
         for (index, word) in words.iter().enumerate() {
+            let start = word.glyphs.iter().map(|glyph| glyph.start).min();
+            let end = word.glyphs.iter().map(|glyph| glyph.end).max();
+            if let (Some(start), Some(end)) = (start, end) {
+                if let Some(point) = line.get(start..end).and_then(|text| text.find('.')) {
+                    self.points.push((index, start + point));
+                }
+            }
             let tab = word.blank
                 && word
                     .glyphs
@@ -1652,6 +1688,30 @@ struct Tab {
     span: usize,
     word: usize,
     advance: f32,
+    leader: Leader,
+}
+
+/// A word, or the run of it on one row, as tabs measure the row.
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    span: usize,
+    word: usize,
+    tab: bool,
+    width: f32,
+    pad: f32,
+    point: Option<f32>,
+}
+
+/// The text after a tab, from `pieces` up to the next tab.
+fn segment(pieces: &[Piece]) -> Segment {
+    let mut segment = Segment::default();
+    for piece in pieces.iter().take_while(|piece| !piece.tab) {
+        if segment.point.is_none() {
+            segment.point = piece.point.map(|point| segment.width + point);
+        }
+        segment.width += piece.width + piece.pad;
+    }
+    segment
 }
 
 impl ShapeLine {
@@ -1845,6 +1905,7 @@ impl ShapeLine {
                 padding_start: Vec::new(),
                 padding_end: Vec::new(),
                 tabs: Vec::new(),
+                points: Vec::new(),
             }
         });
 
@@ -2994,7 +3055,14 @@ impl ShapeLine {
                             // measured from the x already placed on this row.
                             let tab_at = |x: f32, row: usize| {
                                 let width = if row == 0 { first_width_opt } else { width_opt };
-                                ruler.advance(x, row, word.width(font_size), width)
+                                let following = if ruler.aligns() {
+                                    self.following(span_index, i, font_size)
+                                } else {
+                                    Segment::default()
+                                };
+                                ruler
+                                    .advance(x, row, word.width(font_size), width, following)
+                                    .advance
                             };
                             let word_width = if span.is_tab(i) {
                                 tab_at(current_visual_line.w + word_range_width, visual_lines.len())
@@ -3228,9 +3296,77 @@ impl ShapeLine {
         }
     }
 
+    /// The text after the tab at `word` of `span`, up to the next tab or
+    /// the line's end, before the line wraps.
+    fn following(&self, span: usize, word: usize, font_size: f32) -> Segment {
+        let mut pieces = Vec::new();
+        for (span_index, shape_span) in self.spans.iter().enumerate().skip(span) {
+            let first = if span_index == span { word + 1 } else { 0 };
+            for i in first..shape_span.words.len() {
+                let glyphs = &shape_span.words[i].glyphs;
+                pieces.push(Piece {
+                    span: span_index,
+                    word: i,
+                    tab: shape_span.is_tab(i),
+                    width: shape_span.words[i].width(font_size),
+                    pad: shape_span.word_pad(i),
+                    point: shape_span.point(i, glyphs, font_size),
+                });
+                if shape_span.is_tab(i) {
+                    return segment(&pieces);
+                }
+            }
+        }
+        segment(&pieces)
+    }
+
+    /// The words on `line` in order, each whole or as the run of it there.
+    fn pieces(&self, line: &VisualLine, font_size: f32) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for range in &line.ranges {
+            if range.span == ELLIPSIS_SPAN {
+                pieces.push(Piece {
+                    span: ELLIPSIS_SPAN,
+                    word: 0,
+                    tab: false,
+                    width: self.ellipsis_w(font_size),
+                    pad: 0.0,
+                    point: None,
+                });
+                continue;
+            }
+            let span = &self.spans[range.span];
+            for i in range.start.word..range.end.word + usize::from(range.end.glyph != 0) {
+                let word = &span.words[i];
+                let first = if i == range.start.word {
+                    range.start.glyph
+                } else {
+                    0
+                };
+                let last = if i == range.end.word {
+                    range.end.glyph
+                } else {
+                    word.glyphs.len()
+                };
+                let glyphs = &word.glyphs[first..last];
+                let whole = first == 0 && last == word.glyphs.len();
+                pieces.push(Piece {
+                    span: range.span,
+                    word: i,
+                    tab: whole && span.is_tab(i),
+                    width: glyphs.iter().map(|glyph| glyph.width(font_size)).sum(),
+                    pad: if whole { span.word_pad(i) } else { 0.0 },
+                    point: span.point(i, glyphs, font_size),
+                });
+            }
+        }
+        pieces
+    }
+
     /// Sets the advance of each tab on `line` from the x it lands at on its
-    /// row, now that the row's words are final, and the row's width with
-    /// them. A row without tabs is left as wrapping measured it.
+    /// row and the text after it, now that the row's words are final, and
+    /// the row's width with them. A row without tabs is left as wrapping
+    /// measured it.
     fn settle_tabs(
         &self,
         line: &mut VisualLine,
@@ -3247,45 +3383,23 @@ impl ShapeLine {
         if !tabbed {
             return;
         }
+        let pieces = self.pieces(line, font_size);
         let mut x = 0.0;
-        for range in &line.ranges {
-            if range.span == ELLIPSIS_SPAN {
-                x += self.ellipsis_w(font_size);
-                continue;
-            }
-            let span = &self.spans[range.span];
-            for i in range.start.word..range.end.word + usize::from(range.end.glyph != 0) {
-                let word = &span.words[i];
-                let first = if i == range.start.word {
-                    range.start.glyph
-                } else {
-                    0
-                };
-                let last = if i == range.end.word {
-                    range.end.glyph
-                } else {
-                    word.glyphs.len()
-                };
-                if first == 0 && last == word.glyphs.len() {
-                    let width = if span.is_tab(i) {
-                        let advance = ruler.advance(x, row, word.width(font_size), width);
-                        line.tabs.push(Tab {
-                            span: range.span,
-                            word: i,
-                            advance,
-                        });
-                        advance
-                    } else {
-                        word.width(font_size)
-                    };
-                    x += width + span.word_pad(i);
-                } else {
-                    x += word.glyphs[first..last]
-                        .iter()
-                        .map(|glyph| glyph.width(font_size))
-                        .sum::<f32>();
-                }
-            }
+        for (index, piece) in pieces.iter().enumerate() {
+            let width = if piece.tab {
+                let reach =
+                    ruler.advance(x, row, piece.width, width, segment(&pieces[index + 1..]));
+                line.tabs.push(Tab {
+                    span: piece.span,
+                    word: piece.word,
+                    advance: reach.advance,
+                    leader: reach.leader,
+                });
+                reach.advance
+            } else {
+                piece.width
+            };
+            x += width + piece.pad;
         }
         line.w = x;
     }
@@ -3688,6 +3802,9 @@ impl ShapeLine {
                                     layout_glyph.start = boundary;
                                     layout_glyph.end = boundary;
                                 }
+                            }
+                            if let Some(tab) = tab {
+                                layout_glyph.leader = tab.leader;
                             }
                             glyphs.push(layout_glyph);
 

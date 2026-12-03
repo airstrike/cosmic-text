@@ -2,7 +2,7 @@
 
 use cosmic_text::{
     fontdb, Align, Attrs, AttrsList, BufferLine, Direction, Ellipsize, FontSystem, Hinting,
-    LayoutLine, LineEnding, Shaping, TabAlign, TabStop, Wrap,
+    LayoutLine, Leader, LineEnding, Shaping, TabAlign, TabStop, Wrap,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -65,7 +65,7 @@ fn space(font_system: &mut FontSystem) -> f32 {
 }
 
 fn left(position: f32) -> TabStop {
-    TabStop::new(position, TabAlign::Left)
+    TabStop::new(position, TabAlign::Left, Leader::None)
 }
 
 fn close(a: f32, b: f32) -> bool {
@@ -181,4 +181,88 @@ fn a_tab_past_the_rows_end_stops_there_and_the_text_wraps() {
         .unwrap();
     assert!(close(tab.x + tab.w, 100.0), "the tab ends at the row's end");
     assert_eq!(glyph_at(&lines, 4), (1, 0.0));
+}
+
+fn stop(position: f32, align: TabAlign) -> TabStop {
+    TabStop::new(position, align, Leader::None)
+}
+
+/// The left edge of the glyph at byte `start` and the right edge of the
+/// glyph ending at byte `end`, on one row.
+fn extent(lines: &[LayoutLine], start: usize, end: usize) -> (f32, f32) {
+    let glyphs: Vec<_> = lines.iter().flat_map(|line| line.glyphs.iter()).collect();
+    let left = glyphs.iter().find(|glyph| glyph.start == start).unwrap().x;
+    let last = glyphs.iter().find(|glyph| glyph.end == end).unwrap();
+    (left, last.x + last.w)
+}
+
+#[test]
+fn a_center_stop_centres_the_following_text() {
+    let mut font_system = font_system();
+    let mut line = line("a\tcentred words");
+    line.set_tab_stops(vec![stop(150.0, TabAlign::Center)]);
+    let lines = layout(&mut font_system, &mut line, Some(400.0));
+    let (left, right) = extent(&lines, 2, 15);
+    assert!(close((left + right) / 2.0, 150.0));
+}
+
+#[test]
+fn a_right_stop_ends_the_following_text_on_it() {
+    let mut font_system = font_system();
+    let mut line = line("Total\t1,234\tnext");
+    line.set_tab_stops(vec![
+        stop(200.0, TabAlign::Right),
+        stop(300.0, TabAlign::Left),
+    ]);
+    let lines = layout(&mut font_system, &mut line, Some(400.0));
+    let (_, right) = extent(&lines, 6, 11);
+    assert!(close(right, 200.0));
+    assert!(close(glyph_at(&lines, 12).1, 300.0));
+}
+
+#[test]
+fn a_decimal_stop_aligns_the_point() {
+    let mut font_system = font_system();
+    let mut lay = |text: &str| {
+        let mut decimal = line(text);
+        decimal.set_tab_stops(vec![stop(120.0, TabAlign::Decimal)]);
+        layout(&mut font_system, &mut decimal, Some(400.0))
+    };
+    assert!(close(glyph_at(&lay("a\t1234.5"), 6).1, 120.0));
+    assert!(close(glyph_at(&lay("b\t7.25"), 3).1, 120.0));
+    assert!(
+        close(extent(&lay("c\t42"), 2, 4).1, 120.0),
+        "no point: the text ends at the stop"
+    );
+}
+
+#[test]
+fn a_tab_glyph_carries_its_stops_leader() {
+    let mut font_system = font_system();
+    let mut line = line("Contents\t12");
+    line.set_tab_stops(vec![TabStop::new(250.0, TabAlign::Right, Leader::Dot)]);
+    let lines = layout(&mut font_system, &mut line, Some(400.0));
+    let tab = lines[0]
+        .glyphs
+        .iter()
+        .find(|glyph| glyph.start == 8)
+        .unwrap();
+    assert_eq!(tab.leader, Leader::Dot);
+    assert!(close(tab.x + tab.w, extent(&lines, 9, 11).0));
+}
+
+#[test]
+fn other_glyphs_carry_no_leader() {
+    let mut font_system = font_system();
+    let mut line = line("Contents\t12\t3");
+    line.set_tab_stops(vec![TabStop::new(250.0, TabAlign::Right, Leader::Hyphen)]);
+    let lines = layout(&mut font_system, &mut line, Some(400.0));
+    for glyph in lines.iter().flat_map(|line| line.glyphs.iter()) {
+        let expected = if glyph.start == 8 {
+            Leader::Hyphen
+        } else {
+            Leader::None
+        };
+        assert_eq!(glyph.leader, expected, "glyph at {}", glyph.start);
+    }
 }
