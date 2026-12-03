@@ -21,6 +21,8 @@ pub struct BufferLine {
     shaping: Shaping,
     metadata: Option<usize>,
     margin_left: f32,
+    first_line_indent: f32,
+    margin_right: f32,
     margin_top: f32,
     margin_bottom: f32,
 }
@@ -45,6 +47,8 @@ impl BufferLine {
             shaping,
             metadata: None,
             margin_left: 0.0,
+            first_line_indent: 0.0,
+            margin_right: 0.0,
             margin_top: 0.0,
             margin_bottom: 0.0,
         }
@@ -69,6 +73,8 @@ impl BufferLine {
         self.shaping = shaping;
         self.metadata = None;
         self.margin_left = 0.0;
+        self.first_line_indent = 0.0;
+        self.margin_right = 0.0;
         self.margin_top = 0.0;
         self.margin_bottom = 0.0;
     }
@@ -211,6 +217,39 @@ impl BufferLine {
         }
     }
 
+    /// Get the first-line indent in pixels, relative to `margin_left`
+    pub const fn first_line_indent(&self) -> f32 {
+        self.first_line_indent
+    }
+
+    /// The first-line indent in pixels, relative to `margin_left`: positive
+    /// indents the first visual line, negative hangs it. Returns true if it changed.
+    pub fn set_first_line_indent(&mut self, indent: f32) -> bool {
+        if (indent - self.first_line_indent).abs() > f32::EPSILON {
+            self.first_line_indent = indent;
+            self.reset_layout();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Get the right margin in pixels
+    pub const fn margin_right(&self) -> f32 {
+        self.margin_right
+    }
+
+    /// The right margin in pixels. Returns true if it changed.
+    pub fn set_margin_right(&mut self, margin: f32) -> bool {
+        if (margin - self.margin_right).abs() > f32::EPSILON {
+            self.margin_right = margin;
+            self.reset_layout();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Get the top margin in pixels
     pub const fn margin_top(&self) -> f32 {
         self.margin_top
@@ -254,6 +293,8 @@ impl BufferLine {
         self.ending = LineEnding::None;
         new.align = self.align;
         new.margin_left = self.margin_left;
+        new.first_line_indent = self.first_line_indent;
+        new.margin_right = self.margin_right;
         new.margin_top = self.margin_top;
         new.margin_bottom = self.margin_bottom;
         new
@@ -355,6 +396,8 @@ impl BufferLine {
                 &span_decorations,
                 attrs_list,
                 self.margin_left,
+                self.first_line_indent,
+                self.margin_right,
             );
             self.layout_opt.set_used(layout);
         }
@@ -403,6 +446,8 @@ impl BufferLine {
             shaping: Shaping::Advanced,
             metadata: None,
             margin_left: 0.0,
+            first_line_indent: 0.0,
+            margin_right: 0.0,
             margin_top: 0.0,
             margin_bottom: 0.0,
         }

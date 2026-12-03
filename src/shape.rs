@@ -1950,6 +1950,8 @@ impl ShapeLine {
             &[],
             &AttrsList::new(&Attrs::new()),
             0.0,
+            0.0,
+            0.0,
         );
         lines
     }
@@ -2648,6 +2650,7 @@ impl ShapeLine {
     fn wrap_lines(
         &self,
         font_size: f32,
+        first_width_opt: Option<f32>,
         width_opt: Option<f32>,
         wrap: Wrap,
         ellipsize: Ellipsize,
@@ -2664,6 +2667,7 @@ impl ShapeLine {
         // that fits on a line.
         // let mut current_visual_line: Vec<VlRange> = Vec::with_capacity(1);
         let mut current_visual_line = cached_visual_lines.pop().unwrap_or_default();
+        let mut current_width_opt = first_width_opt;
 
         if wrap == Wrap::None {
             self.layout_line(
@@ -2672,7 +2676,7 @@ impl ShapeLine {
                 &self.spans,
                 None,
                 self.rtl,
-                width_opt,
+                current_width_opt,
                 ellipsize,
             );
         } else {
@@ -2728,7 +2732,7 @@ impl ShapeLine {
                 &mut current_visual_line,
                 font_size,
                 None,
-                width_opt,
+                current_width_opt,
                 ellipsize,
             ) {
                 'outer: for (span_index, span) in self.spans.iter().enumerate() {
@@ -2746,11 +2750,11 @@ impl ShapeLine {
                             // relayouts with that width as the `line_width` will produce the same
                             // wrapping results.
                             if current_visual_line.w + (word_range_width + word_width)
-                            <= width_opt.unwrap_or(f32::INFINITY)
+                            <= current_width_opt.unwrap_or(f32::INFINITY)
                             // Include one blank word over the width limit since it won't be
                             // counted in the final width
                             || (word.blank
-                                && (current_visual_line.w + word_range_width) <= width_opt.unwrap_or(f32::INFINITY))
+                                && (current_visual_line.w + word_range_width) <= current_width_opt.unwrap_or(f32::INFINITY))
                             {
                                 // fits
                                 if word.blank {
@@ -2760,12 +2764,12 @@ impl ShapeLine {
                                 word_range_width += word_width;
                             } else if wrap == Wrap::Glyph
                             // Make sure that the word is able to fit on it's own line, if not, fall back to Glyph wrapping.
-                            || (wrap == Wrap::WordOrGlyph && word_width > width_opt.unwrap_or(f32::INFINITY))
+                            || (wrap == Wrap::WordOrGlyph && word_width > current_width_opt.unwrap_or(f32::INFINITY))
                             {
                                 // Commit the current line so that the word starts on the next line.
                                 if word_range_width > 0.
                                     && wrap == Wrap::WordOrGlyph
-                                    && word_width > width_opt.unwrap_or(f32::INFINITY)
+                                    && word_width > current_width_opt.unwrap_or(f32::INFINITY)
                                 {
                                     self.add_to_visual_line(
                                         &mut current_visual_line,
@@ -2779,6 +2783,8 @@ impl ShapeLine {
                                     visual_lines.push(current_visual_line);
                                     current_visual_line =
                                         cached_visual_lines.pop().unwrap_or_default();
+
+                                    current_width_opt = width_opt;
 
                                     number_of_blanks = 0;
                                     word_range_width = 0.;
@@ -2795,7 +2801,7 @@ impl ShapeLine {
                                             span_index,
                                             fitting_start,
                                         )),
-                                        width_opt,
+                                        current_width_opt,
                                         ellipsize,
                                     ) {
                                         break 'outer;
@@ -2813,7 +2819,7 @@ impl ShapeLine {
                                         glyph_width += trail;
                                     }
                                     if current_visual_line.w + (word_range_width + glyph_width)
-                                        <= width_opt.unwrap_or(f32::INFINITY)
+                                        <= current_width_opt.unwrap_or(f32::INFINITY)
                                     {
                                         word_range_width += glyph_width;
                                     } else {
@@ -2828,6 +2834,7 @@ impl ShapeLine {
                                         visual_lines.push(current_visual_line);
                                         current_visual_line =
                                             cached_visual_lines.pop().unwrap_or_default();
+                                        current_width_opt = width_opt;
 
                                         number_of_blanks = 0;
                                         word_range_width = glyph_width;
@@ -2843,7 +2850,7 @@ impl ShapeLine {
                                                 span_index,
                                                 fitting_start,
                                             )),
-                                            width_opt,
+                                            current_width_opt,
                                             ellipsize,
                                         ) {
                                             break 'outer;
@@ -2898,6 +2905,7 @@ impl ShapeLine {
                                     visual_lines.push(current_visual_line);
                                     current_visual_line =
                                         cached_visual_lines.pop().unwrap_or_default();
+                                    current_width_opt = width_opt;
                                     number_of_blanks = 0;
                                     total_line_count += 1;
                                     total_line_height += line_height;
@@ -2915,7 +2923,7 @@ impl ShapeLine {
                                                 WordGlyphPos::new(i + 1, 0)
                                             },
                                         )),
-                                        width_opt,
+                                        current_width_opt,
                                         ellipsize,
                                     ) {
                                         break 'outer;
@@ -2945,11 +2953,11 @@ impl ShapeLine {
                         for (i, word) in span.words.iter().enumerate() {
                             let word_width = word.width(font_size) + span.word_pad(i);
                             if current_visual_line.w + (word_range_width + word_width)
-                            <= width_opt.unwrap_or(f32::INFINITY)
+                            <= current_width_opt.unwrap_or(f32::INFINITY)
                             // Include one blank word over the width limit since it won't be
                             // counted in the final width.
                             || (word.blank
-                                && (current_visual_line.w + word_range_width) <= width_opt.unwrap_or(f32::INFINITY))
+                                && (current_visual_line.w + word_range_width) <= current_width_opt.unwrap_or(f32::INFINITY))
                             {
                                 // fits
                                 if word.blank {
@@ -2959,12 +2967,12 @@ impl ShapeLine {
                                 word_range_width += word_width;
                             } else if wrap == Wrap::Glyph
                             // Make sure that the word is able to fit on it's own line, if not, fall back to Glyph wrapping.
-                            || (wrap == Wrap::WordOrGlyph && word_width > width_opt.unwrap_or(f32::INFINITY))
+                            || (wrap == Wrap::WordOrGlyph && word_width > current_width_opt.unwrap_or(f32::INFINITY))
                             {
                                 // Commit the current line so that the word starts on the next line.
                                 if word_range_width > 0.
                                     && wrap == Wrap::WordOrGlyph
-                                    && word_width > width_opt.unwrap_or(f32::INFINITY)
+                                    && word_width > current_width_opt.unwrap_or(f32::INFINITY)
                                 {
                                     self.add_to_visual_line(
                                         &mut current_visual_line,
@@ -2978,6 +2986,8 @@ impl ShapeLine {
                                     visual_lines.push(current_visual_line);
                                     current_visual_line =
                                         cached_visual_lines.pop().unwrap_or_default();
+
+                                    current_width_opt = width_opt;
 
                                     number_of_blanks = 0;
                                     word_range_width = 0.;
@@ -2994,7 +3004,7 @@ impl ShapeLine {
                                             span_index,
                                             fitting_start,
                                         )),
-                                        width_opt,
+                                        current_width_opt,
                                         ellipsize,
                                     ) {
                                         break 'outer;
@@ -3012,7 +3022,7 @@ impl ShapeLine {
                                         glyph_width += lead + mid;
                                     }
                                     if current_visual_line.w + (word_range_width + glyph_width)
-                                        <= width_opt.unwrap_or(f32::INFINITY)
+                                        <= current_width_opt.unwrap_or(f32::INFINITY)
                                     {
                                         word_range_width += glyph_width;
                                     } else {
@@ -3027,6 +3037,7 @@ impl ShapeLine {
                                         visual_lines.push(current_visual_line);
                                         current_visual_line =
                                             cached_visual_lines.pop().unwrap_or_default();
+                                        current_width_opt = width_opt;
 
                                         number_of_blanks = 0;
                                         word_range_width = glyph_width;
@@ -3042,7 +3053,7 @@ impl ShapeLine {
                                                 span_index,
                                                 fitting_start,
                                             )),
-                                            width_opt,
+                                            current_width_opt,
                                             ellipsize,
                                         ) {
                                             break 'outer;
@@ -3092,6 +3103,7 @@ impl ShapeLine {
                                     visual_lines.push(current_visual_line);
                                     current_visual_line =
                                         cached_visual_lines.pop().unwrap_or_default();
+                                    current_width_opt = width_opt;
                                     number_of_blanks = 0;
                                     total_line_count += 1;
                                     total_line_height += line_height;
@@ -3108,7 +3120,7 @@ impl ShapeLine {
                                                 WordGlyphPos::new(i, 0)
                                             },
                                         )),
-                                        width_opt,
+                                        current_width_opt,
                                         ellipsize,
                                     ) {
                                         break 'outer;
@@ -3148,15 +3160,24 @@ impl ShapeLine {
     /// Find a narrower word-wrap measure that preserves the original line
     /// count. These probes reuse the shaped words and visual-range scratch.
     /// Glyph placement and alignment still use the caller's full width.
+    /// `width` is the measure of every line but the first, which is `indent`
+    /// narrower.
     fn balance_lines(
         &self,
         font_size: f32,
         width: f32,
+        indent: f32,
         lines: &mut Vec<VisualLine>,
         spare: &mut Vec<VisualLine>,
     ) {
+        let fits = |lines: &[VisualLine], width: f32, first_width: f32| {
+            lines
+                .iter()
+                .enumerate()
+                .all(|(index, line)| line.w <= if index == 0 { first_width } else { width })
+        };
         let count = lines.len();
-        if !(2..=6).contains(&count) || lines.iter().any(|line| line.w > width) {
+        if !(2..=6).contains(&count) || !fits(lines, width, width - indent) {
             return;
         }
 
@@ -3168,15 +3189,17 @@ impl ShapeLine {
                 break;
             }
             last = lower + (upper - lower) / 2.0;
+            let first = (last - indent).max(0.0);
             self.wrap_lines(
                 font_size,
+                Some(first),
                 Some(last),
                 Wrap::Word,
                 Ellipsize::None,
                 lines,
                 spare,
             );
-            if lines.len() == count && lines.iter().all(|line| line.w <= last) {
+            if lines.len() == count && fits(lines, last, first) {
                 upper = last;
             } else {
                 lower = last;
@@ -3185,6 +3208,7 @@ impl ShapeLine {
         if last != upper {
             self.wrap_lines(
                 font_size,
+                Some((upper - indent).max(0.0)),
                 Some(upper),
                 Wrap::Word,
                 Ellipsize::None,
@@ -3208,9 +3232,15 @@ impl ShapeLine {
         span_decorations: &[Vec<(Range<usize>, GlyphDecorationData)>],
         attrs_list: &AttrsList,
         margin_left: f32,
+        first_line_indent: f32,
+        margin_right: f32,
     ) {
-        // Reduce available width by margin_left for wrapping
-        let width_opt = width_opt.map(|w| (w - margin_left).max(0.0));
+        // A hang deeper than `margin_left` starts the first line at x 0.
+        let indent = first_line_indent.max(-margin_left);
+        // Reduce available width by the margins for wrapping; the first line
+        // is also narrowed by its indent.
+        let first_width_opt = width_opt.map(|w| (w - margin_left - margin_right - indent).max(0.0));
+        let width_opt = width_opt.map(|w| (w - margin_left - margin_right).max(0.0));
         // Glyphs are emitted mostly in byte order, so the current color run
         // resolves consecutive glyphs with one lookup; BiDi reordering only
         // costs extra lookups at direction changes.
@@ -3232,6 +3262,7 @@ impl ShapeLine {
 
         self.wrap_lines(
             font_size,
+            first_width_opt,
             width_opt,
             wrap,
             ellipsize,
@@ -3243,6 +3274,7 @@ impl ShapeLine {
                 self.balance_lines(
                     font_size,
                     width,
+                    indent,
                     &mut visual_lines,
                     &mut cached_visual_lines,
                 );
@@ -3252,18 +3284,34 @@ impl ShapeLine {
         // Create the LayoutLines using the ranges inside visual lines
         let align = align.unwrap_or(if self.rtl { Align::Right } else { Align::Left });
 
-        let line_width = width_opt.unwrap_or_else(|| {
-            let mut width: f32 = 0.0;
-            for visual_line in &visual_lines {
-                width = width.max(visual_line.w);
+        // The first line's width and every other line's width. With no wrap
+        // width, the box is measured from `margin_left`, so the first line's
+        // indent counts toward it.
+        let (first_line_width, rest_line_width) = match (first_width_opt, width_opt) {
+            (Some(first), Some(rest)) => (first, rest),
+            _ => {
+                let mut rest: f32 = 0.0;
+                for (index, visual_line) in visual_lines.iter().enumerate() {
+                    let w = if index == 0 {
+                        visual_line.w + indent
+                    } else {
+                        visual_line.w
+                    };
+                    rest = rest.max(w);
+                }
+                (rest - indent, rest)
             }
-            width
-        });
-
-        let start_x = if self.rtl {
-            line_width + margin_left
-        } else {
-            margin_left
+        };
+        // The start x of a line with the given width; the indent applies at
+        // the line's start, which is the right side in a right-to-left line.
+        let line_start = |index: usize, line_width: f32| {
+            if self.rtl {
+                margin_left + line_width
+            } else if index == 0 {
+                margin_left + indent
+            } else {
+                margin_left
+            }
         };
 
         let number_of_visual_lines = visual_lines.len();
@@ -3277,6 +3325,12 @@ impl ShapeLine {
             let mut glyphs = cached_glyph_sets
                 .pop()
                 .unwrap_or_else(|| Vec::with_capacity(1));
+            let line_width = if index == 0 {
+                first_line_width
+            } else {
+                rest_line_width
+            };
+            let start_x = line_start(index, line_width);
             let mut x = start_x;
             let mut y = 0.;
             let mut max_ascent: f32 = 0.;
@@ -3594,7 +3648,7 @@ impl ShapeLine {
                 } else if self.rtl {
                     start_x - x
                 } else {
-                    x - margin_left
+                    x - start_x
                 },
                 max_ascent,
                 max_descent,
@@ -3612,11 +3666,7 @@ impl ShapeLine {
             // determined by the default attrs' line height (e.g. when the
             // line is inside a span with its own metrics), falling back to
             // the buffer's base line height.
-            let empty_x = if self.rtl {
-                line_width + margin_left
-            } else {
-                margin_left
-            };
+            let empty_x = line_start(0, first_line_width);
             layout_lines.push(LayoutLine {
                 w: 0.0,
                 max_ascent: 0.0,
