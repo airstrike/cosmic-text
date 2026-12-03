@@ -6,7 +6,7 @@ use core::mem;
 
 use crate::{
     Align, Attrs, AttrsList, Cached, Direction, Ellipsize, FontSystem, Hinting, LayoutLine,
-    LayoutRunIter, LineEnding, ShapeLine, Shaping, Wrap,
+    LayoutRunIter, LineEnding, ShapeLine, Shaping, TabStop, Wrap,
 };
 
 /// A line (or paragraph) of text that is shaped and laid out
@@ -25,6 +25,7 @@ pub struct BufferLine {
     margin_right: f32,
     margin_top: f32,
     margin_bottom: f32,
+    tab_stops: Vec<TabStop>,
 }
 
 impl BufferLine {
@@ -51,6 +52,7 @@ impl BufferLine {
             margin_right: 0.0,
             margin_top: 0.0,
             margin_bottom: 0.0,
+            tab_stops: Vec::new(),
         }
     }
 
@@ -77,6 +79,7 @@ impl BufferLine {
         self.margin_right = 0.0;
         self.margin_top = 0.0;
         self.margin_bottom = 0.0;
+        self.tab_stops.clear();
     }
 
     /// Get current text
@@ -250,6 +253,28 @@ impl BufferLine {
         }
     }
 
+    /// The explicit tab stops, sorted by position.
+    pub fn tab_stops(&self) -> &[TabStop] {
+        &self.tab_stops
+    }
+
+    /// Set the explicit tab stops. Each [`TabStop::position`] is measured from
+    /// the buffer's start edge, before `margin_left`; past the last one, tabs
+    /// reach default stops every `tab_width` spaces from the row's start.
+    /// Stops whose position isn't finite are dropped. Returns true if the
+    /// stops changed.
+    pub fn set_tab_stops(&mut self, mut stops: Vec<TabStop>) -> bool {
+        stops.retain(|stop| stop.position.is_finite());
+        stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+        if stops == self.tab_stops {
+            false
+        } else {
+            self.tab_stops = stops;
+            self.reset_layout();
+            true
+        }
+    }
+
     /// Get the top margin in pixels
     pub const fn margin_top(&self) -> f32 {
         self.margin_top
@@ -297,6 +322,7 @@ impl BufferLine {
         new.margin_right = self.margin_right;
         new.margin_top = self.margin_top;
         new.margin_bottom = self.margin_bottom;
+        new.tab_stops.clone_from(&self.tab_stops);
         new
     }
 
@@ -398,6 +424,7 @@ impl BufferLine {
                 self.margin_left,
                 self.first_line_indent,
                 self.margin_right,
+                &self.tab_stops,
             );
             self.layout_opt.set_used(layout);
         }
@@ -450,6 +477,7 @@ impl BufferLine {
             margin_right: 0.0,
             margin_top: 0.0,
             margin_bottom: 0.0,
+            tab_stops: Vec::new(),
         }
     }
 

@@ -3,10 +3,11 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::fallback::FontFallbackIter;
+use crate::tab::Ruler;
 use crate::{
     math, Align, Attrs, AttrsList, CacheKeyFlags, Color, DecorationMetrics, DecorationSpan,
     Ellipsize, EllipsizeHeightLimit, Family, Font, FontSystem, FontVariations, GlyphDecorationData,
-    Hinting, LayoutGlyph, LayoutLine, Metrics, OpticalSize, SpanPadding, Wrap,
+    Hinting, LayoutGlyph, LayoutLine, Metrics, OpticalSize, SpanPadding, TabStop, Wrap,
 };
 #[cfg(not(feature = "std"))]
 use alloc::{format, vec, vec::Vec};
@@ -973,6 +974,9 @@ pub struct ShapeSpan {
     /// Horizontal padding at the *logical end* of each padding sub-range:
     /// `(boundary byte offset, pixels)`, sorted ascending.
     padding_end: Vec<(usize, f32)>,
+    /// The indices of the words that are a tab, ascending. A tab is shaped
+    /// as a space; its advance is set at layout, from the row it lands on.
+    tabs: Vec<usize>,
 }
 
 impl ShapeSpan {
@@ -987,7 +991,20 @@ impl ShapeSpan {
             padding_spans: Vec::new(),
             padding_start: Vec::new(),
             padding_end: Vec::new(),
+            tabs: Vec::new(),
         }
+    }
+
+    /// Whether the word at `word_idx` is a tab.
+    fn is_tab(&self, word_idx: usize) -> bool {
+        self.tabs.binary_search(&word_idx).is_ok()
+    }
+
+    /// Whether the word at `word_idx` is a space that justification
+    /// stretches and a wrap drops. A tab is blank but neither: it keeps
+    /// its place and reaches its stop.
+    fn is_space(&self, word_idx: usize) -> bool {
+        self.words[word_idx].blank && !self.is_tab(word_idx)
     }
 
     /// Whether this span has any non-zero `SpanPadding`.
@@ -1331,6 +1348,18 @@ impl ShapeSpan {
             words.reverse();
         }
 
+        self.tabs.clear();
+        for (index, word) in words.iter().enumerate() {
+            let tab = word.blank
+                && word
+                    .glyphs
+                    .first()
+                    .is_some_and(|glyph| line.get(glyph.start..glyph.end) == Some("\t"));
+            if tab {
+                self.tabs.push(index);
+            }
+        }
+
         // Collect padding spans: one entry per user-level attr span (or the
         // defaults covering the gaps) that carries non-zero `SpanPadding`,
         // resolved to this shape span's byte range.
@@ -1513,6 +1542,8 @@ pub struct ShapeLine {
     pub spans: Vec<ShapeSpan>,
     pub metrics_opt: Option<Metrics>,
     ellipsis_span: Option<ShapeSpan>,
+    /// Default tab stops fall every this many spaces.
+    tab_width: u16,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -1593,6 +1624,8 @@ struct VisualLine {
     /// Byte range (start, end) of the original line text that was replaced by the ellipsis.
     /// Only set when `ellipsized` is true.
     elided_byte_range: Option<(usize, usize)>,
+    /// The advance of each tab on the line, set once its words are final.
+    tabs: Vec<Tab>,
 }
 
 impl VisualLine {
@@ -1602,7 +1635,23 @@ impl VisualLine {
         self.w = 0.;
         self.ellipsized = false;
         self.elided_byte_range = None;
+        self.tabs.clear();
     }
+
+    /// The advance of the tab at `word` of `span`, when it sits on this line.
+    fn tab(&self, span: usize, word: usize) -> Option<&Tab> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.span == span && tab.word == word)
+    }
+}
+
+/// A tab on a visual line and the advance that takes it to its stop.
+#[derive(Clone, Copy, Debug)]
+struct Tab {
+    span: usize,
+    word: usize,
+    advance: f32,
 }
 
 impl ShapeLine {
@@ -1615,6 +1664,7 @@ impl ShapeLine {
             spans: Vec::default(),
             metrics_opt: None,
             ellipsis_span: None,
+            tab_width: 8,
         }
     }
 
@@ -1759,23 +1809,8 @@ impl ShapeLine {
             spans.push(span);
         }
 
-        // Adjust for tabs
-        let mut x = 0.0;
-        for span in &mut spans {
-            for word in &mut span.words {
-                for glyph in &mut word.glyphs {
-                    if line.get(glyph.start..glyph.end) == Some("\t") {
-                        // Tabs are shaped as spaces, so they will always have the x_advance of a space.
-                        let tab_x_advance = f32::from(tab_width) * glyph.x_advance;
-                        let tab_stop = (math::floorf(x / tab_x_advance) + 1.0) * tab_x_advance;
-                        glyph.x_advance = tab_stop - x;
-                    }
-                    x += glyph.x_advance;
-                }
-            }
-        }
-
         self.rtl = rtl;
+        self.tab_width = tab_width;
         self.spans = spans;
         self.metrics_opt = attrs_list.defaults().metrics_opt.map(Into::into);
 
@@ -1809,6 +1844,7 @@ impl ShapeLine {
                 padding_spans: Vec::new(),
                 padding_start: Vec::new(),
                 padding_end: Vec::new(),
+                tabs: Vec::new(),
             }
         });
 
@@ -1952,6 +1988,7 @@ impl ShapeLine {
             0.0,
             0.0,
             0.0,
+            &[],
         );
         lines
     }
@@ -2264,7 +2301,7 @@ impl ShapeLine {
                 }
 
                 word_range_width += word_width;
-                if word.blank {
+                if span.is_space(word_idx) {
                     number_of_blanks += 1;
                 }
 
@@ -2652,6 +2689,7 @@ impl ShapeLine {
         font_size: f32,
         first_width_opt: Option<f32>,
         width_opt: Option<f32>,
+        ruler: &Ruler<'_>,
         wrap: Wrap,
         ellipsize: Ellipsize,
         visual_lines: &mut Vec<VisualLine>,
@@ -2951,16 +2989,28 @@ impl ShapeLine {
                         // congruent direction
                         let mut fitting_start = WordGlyphPos::ZERO;
                         for (i, word) in span.words.iter().enumerate() {
-                            let word_width = word.width(font_size) + span.word_pad(i);
+                            let blank = span.is_space(i);
+                            // A tab's advance depends on where it lands, so it is
+                            // measured from the x already placed on this row.
+                            let tab_at = |x: f32, row: usize| {
+                                let width = if row == 0 { first_width_opt } else { width_opt };
+                                ruler.advance(x, row, word.width(font_size), width)
+                            };
+                            let word_width = if span.is_tab(i) {
+                                tab_at(current_visual_line.w + word_range_width, visual_lines.len())
+                                    + span.word_pad(i)
+                            } else {
+                                word.width(font_size) + span.word_pad(i)
+                            };
                             if current_visual_line.w + (word_range_width + word_width)
                             <= current_width_opt.unwrap_or(f32::INFINITY)
                             // Include one blank word over the width limit since it won't be
                             // counted in the final width.
-                            || (word.blank
+                            || (blank
                                 && (current_visual_line.w + word_range_width) <= current_width_opt.unwrap_or(f32::INFINITY))
                             {
                                 // fits
-                                if word.blank {
+                                if blank {
                                     number_of_blanks += 1;
                                     width_before_last_blank = word_range_width;
                                 }
@@ -3012,7 +3062,14 @@ impl ShapeLine {
                                 }
 
                                 for (glyph_i, glyph) in word.glyphs.iter().enumerate() {
-                                    let mut glyph_width = glyph.width(font_size);
+                                    let mut glyph_width = if span.is_tab(i) {
+                                        tab_at(
+                                            current_visual_line.w + word_range_width,
+                                            visual_lines.len(),
+                                        )
+                                    } else {
+                                        glyph.width(font_size)
+                                    };
                                     if glyph_i == 0 {
                                         // The first visual line receiving glyphs of this
                                         // split word carries the x-stream-lead side of its
@@ -3040,7 +3097,11 @@ impl ShapeLine {
                                         current_width_opt = width_opt;
 
                                         number_of_blanks = 0;
-                                        word_range_width = glyph_width;
+                                        word_range_width = if span.is_tab(i) {
+                                            tab_at(0.0, visual_lines.len())
+                                        } else {
+                                            glyph_width
+                                        };
                                         fitting_start = WordGlyphPos::new(i, glyph_i);
                                         total_line_count += 1;
                                         total_line_height += line_height;
@@ -3075,7 +3136,7 @@ impl ShapeLine {
                                 if word_range_width > 0. {
                                     // Current word causing a wrap is not whitespace, so we ignore the
                                     // previous word if it's a whitespace.
-                                    let trailing_blank = i > 0 && span.words[i - 1].blank;
+                                    let trailing_blank = i > 0 && span.is_space(i - 1);
 
                                     if trailing_blank {
                                         number_of_blanks = number_of_blanks.saturating_sub(1);
@@ -3114,7 +3175,7 @@ impl ShapeLine {
                                         font_size,
                                         Some(SpanWordGlyphPos::with_wordglyph(
                                             span_index,
-                                            if i > 0 && span.words[i - 1].blank {
+                                            if i > 0 && span.is_space(i - 1) {
                                                 WordGlyphPos::new(i - 1, 0)
                                             } else {
                                                 WordGlyphPos::new(i, 0)
@@ -3127,9 +3188,14 @@ impl ShapeLine {
                                     }
                                 }
 
-                                if word.blank {
+                                if blank {
                                     word_range_width = 0.;
                                     fitting_start = WordGlyphPos::new(i + 1, 0);
+                                } else if span.is_tab(i) {
+                                    word_range_width =
+                                        tab_at(current_visual_line.w, visual_lines.len())
+                                            + span.word_pad(i);
+                                    fitting_start = WordGlyphPos::new(i, 0);
                                 } else {
                                     word_range_width = word_width;
                                     fitting_start = WordGlyphPos::new(i, 0);
@@ -3155,6 +3221,73 @@ impl ShapeLine {
         } else {
             visual_lines.push(current_visual_line);
         }
+
+        for (row, visual_line) in visual_lines.iter_mut().enumerate() {
+            let width = if row == 0 { first_width_opt } else { width_opt };
+            self.settle_tabs(visual_line, font_size, ruler, row, width);
+        }
+    }
+
+    /// Sets the advance of each tab on `line` from the x it lands at on its
+    /// row, now that the row's words are final, and the row's width with
+    /// them. A row without tabs is left as wrapping measured it.
+    fn settle_tabs(
+        &self,
+        line: &mut VisualLine,
+        font_size: f32,
+        ruler: &Ruler<'_>,
+        row: usize,
+        width: Option<f32>,
+    ) {
+        line.tabs.clear();
+        let tabbed = line
+            .ranges
+            .iter()
+            .any(|range| range.span != ELLIPSIS_SPAN && !self.spans[range.span].tabs.is_empty());
+        if !tabbed {
+            return;
+        }
+        let mut x = 0.0;
+        for range in &line.ranges {
+            if range.span == ELLIPSIS_SPAN {
+                x += self.ellipsis_w(font_size);
+                continue;
+            }
+            let span = &self.spans[range.span];
+            for i in range.start.word..range.end.word + usize::from(range.end.glyph != 0) {
+                let word = &span.words[i];
+                let first = if i == range.start.word {
+                    range.start.glyph
+                } else {
+                    0
+                };
+                let last = if i == range.end.word {
+                    range.end.glyph
+                } else {
+                    word.glyphs.len()
+                };
+                if first == 0 && last == word.glyphs.len() {
+                    let width = if span.is_tab(i) {
+                        let advance = ruler.advance(x, row, word.width(font_size), width);
+                        line.tabs.push(Tab {
+                            span: range.span,
+                            word: i,
+                            advance,
+                        });
+                        advance
+                    } else {
+                        word.width(font_size)
+                    };
+                    x += width + span.word_pad(i);
+                } else {
+                    x += word.glyphs[first..last]
+                        .iter()
+                        .map(|glyph| glyph.width(font_size))
+                        .sum::<f32>();
+                }
+            }
+        }
+        line.w = x;
     }
 
     /// Find a narrower word-wrap measure that preserves the original line
@@ -3167,6 +3300,7 @@ impl ShapeLine {
         font_size: f32,
         width: f32,
         indent: f32,
+        ruler: &Ruler<'_>,
         lines: &mut Vec<VisualLine>,
         spare: &mut Vec<VisualLine>,
     ) {
@@ -3194,6 +3328,7 @@ impl ShapeLine {
                 font_size,
                 Some(first),
                 Some(last),
+                ruler,
                 Wrap::Word,
                 Ellipsize::None,
                 lines,
@@ -3210,6 +3345,7 @@ impl ShapeLine {
                 font_size,
                 Some((upper - indent).max(0.0)),
                 Some(upper),
+                ruler,
                 Wrap::Word,
                 Ellipsize::None,
                 lines,
@@ -3234,9 +3370,19 @@ impl ShapeLine {
         margin_left: f32,
         first_line_indent: f32,
         margin_right: f32,
+        tab_stops: &[TabStop],
     ) {
         // A hang deeper than `margin_left` starts the first line at x 0.
         let indent = first_line_indent.max(-margin_left);
+        // Each row's start edge, from the buffer's start edge: the left edge
+        // in a left-to-right line, the right edge in a right-to-left one.
+        let start_margin = if self.rtl { margin_right } else { margin_left };
+        let ruler = Ruler::new(
+            tab_stops,
+            self.tab_width,
+            start_margin + indent,
+            start_margin,
+        );
         // Reduce available width by the margins for wrapping; the first line
         // is also narrowed by its indent.
         let first_width_opt = width_opt.map(|w| (w - margin_left - margin_right - indent).max(0.0));
@@ -3264,6 +3410,7 @@ impl ShapeLine {
             font_size,
             first_width_opt,
             width_opt,
+            &ruler,
             wrap,
             ellipsize,
             &mut visual_lines,
@@ -3275,6 +3422,7 @@ impl ShapeLine {
                     font_size,
                     width,
                     indent,
+                    &ruler,
                     &mut visual_lines,
                     &mut cached_visual_lines,
                 );
@@ -3476,14 +3624,22 @@ impl ShapeLine {
                                 _ => font_size,
                             };
 
-                            let mut x_advance = glyph_font_size.mul_add(
-                                glyph.x_advance,
-                                if word.blank {
-                                    justification_expansion
-                                } else {
-                                    0.0
-                                },
-                            );
+                            let tab = if is_ellipsis {
+                                None
+                            } else {
+                                visual_line.tab(r.span, i)
+                            };
+                            let mut x_advance = match tab {
+                                Some(tab) => tab.advance,
+                                None => glyph_font_size.mul_add(
+                                    glyph.x_advance,
+                                    if !is_ellipsis && self.spans[r.span].is_space(i) {
+                                        justification_expansion
+                                    } else {
+                                        0.0
+                                    },
+                                ),
+                            };
                             if let Some(match_em_width) = match_mono_em_width {
                                 // Round to nearest monospace width
                                 x_advance = ((x_advance / match_em_width).round()) * match_em_width;
