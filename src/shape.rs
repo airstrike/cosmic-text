@@ -7,7 +7,8 @@ use crate::tab::{Ruler, Segment};
 use crate::{
     math, Align, Attrs, AttrsList, CacheKeyFlags, Color, DecorationMetrics, DecorationSpan,
     Ellipsize, EllipsizeHeightLimit, Family, Font, FontSystem, FontVariations, GlyphDecorationData,
-    Hinting, LayoutGlyph, LayoutLine, Leader, Metrics, OpticalSize, SpanPadding, TabStop, Wrap,
+    Hinting, InlineBox, LayoutGlyph, LayoutLine, Leader, Metrics, OpticalSize, SpanPadding,
+    TabStop, Wrap,
 };
 #[cfg(not(feature = "std"))]
 use alloc::{format, vec, vec::Vec};
@@ -56,6 +57,19 @@ impl Shaping {
         span_rtl: bool,
         font_size: f32,
     ) {
+        if let Some(inline_box) = attrs_list.get_span(start_run).inline_box {
+            shape_inline_box(
+                glyphs,
+                font_system,
+                line,
+                attrs_list,
+                start_run..end_run,
+                span_rtl,
+                font_size,
+                inline_box,
+            );
+            return;
+        }
         match self {
             #[cfg(feature = "swash")]
             Self::Basic => shape_skip(
@@ -308,6 +322,75 @@ fn shape_fallback(
     scratch.harfrust_buffer = Some(glyph_buffer.clear());
 
     missing
+}
+
+/// Shapes each character of `run` as one glyph `inline_box` wide: the span
+/// font's space glyph, with no shaper and no font fallback.
+fn shape_inline_box(
+    glyphs: &mut Vec<ShapeGlyph>,
+    font_system: &mut FontSystem,
+    line: &str,
+    attrs_list: &AttrsList,
+    run: Range<usize>,
+    span_rtl: bool,
+    font_size: f32,
+    inline_box: InlineBox,
+) {
+    let attrs = attrs_list.get_span(run.start);
+    let effective_font_size = attrs
+        .metrics_opt
+        .map_or(font_size, |m| Metrics::from(m).font_size);
+    let opsz = attrs.optical_size.resolve(effective_font_size);
+    let fonts = font_system.get_font_matches(&attrs);
+    let default_families = [&attrs.family];
+    let mut font_iter = FontFallbackIter::new(
+        font_system,
+        &fonts,
+        &default_families,
+        &[],
+        "",
+        attrs.weight,
+        &attrs,
+        opsz,
+        attrs.font_variations.clone(),
+    );
+    let font = font_iter.next().expect("no default font found");
+    let font_scale = f32::from(font.metrics().units_per_em);
+    let ascent = font.metrics().ascent / font_scale;
+    let descent = -font.metrics().descent / font_scale;
+    let glyph_id = font.space_glyph();
+    let width = if inline_box.width.is_finite() {
+        inline_box.width.max(0.0)
+    } else {
+        0.0
+    };
+    let first = glyphs.len();
+    for (index, c) in line[run.clone()].char_indices() {
+        let start = run.start + index;
+        let attrs = attrs_list.get_span(start);
+        glyphs.push(ShapeGlyph {
+            start,
+            end: start + c.len_utf8(),
+            x_advance: width / effective_font_size,
+            y_advance: 0.0,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            ascent,
+            descent,
+            font_monospace_em_width: font.monospace_em_width(),
+            font_id: font.id(),
+            font_weight: attrs.weight,
+            glyph_id,
+            metadata: attrs.metadata,
+            cache_key_flags: override_fake_italic(attrs.cache_key_flags, &font, &attrs),
+            metrics_opt: attrs.metrics_opt.map(Into::into),
+            optical_size: attrs.optical_size,
+            font_variations: attrs.font_variations.clone(),
+        });
+    }
+    if span_rtl {
+        glyphs[first..].reverse();
+    }
 }
 
 fn shape_run(

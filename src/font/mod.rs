@@ -107,6 +107,15 @@ impl Font {
         &self.harfrust.borrow_owner().metrics
     }
 
+    /// The glyph this face maps the space character to, or 0 when it maps none.
+    pub(crate) fn space_glyph(&self) -> u16 {
+        FontRef::from_index(self.data(), self.data.index)
+            .ok()
+            .and_then(|font| font.charmap().map(' '))
+            .and_then(|glyph| u16::try_from(glyph.to_u32()).ok())
+            .unwrap_or(0)
+    }
+
     /// Get font-level decoration metrics (underline, strikethrough, ascent) in EM units
     pub fn decoration_metrics(&self) -> crate::FontDecorationMetrics {
         let metrics = self.metrics();

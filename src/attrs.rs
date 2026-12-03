@@ -346,6 +346,44 @@ impl Default for SpanPadding {
     }
 }
 
+/// An atomic inline object of a given width, such as a figure chip or a
+/// field. Each character under it is shaped as one glyph, the span font's
+/// space glyph, `width` pixels wide, without font fallback, and a line
+/// never breaks inside that glyph.
+#[derive(Clone, Copy, Debug)]
+pub struct InlineBox {
+    pub width: f32,
+}
+
+impl InlineBox {
+    /// A box `width` pixels wide.
+    pub const fn new(width: f32) -> Self {
+        Self { width }
+    }
+}
+
+impl PartialEq for InlineBox {
+    fn eq(&self, other: &Self) -> bool {
+        self.width.to_bits() == other.width.to_bits()
+            || (self.width.is_nan() && other.width.is_nan())
+            || (self.width == 0.0 && other.width == 0.0)
+    }
+}
+
+impl Eq for InlineBox {}
+
+impl Hash for InlineBox {
+    fn hash<H: Hasher>(&self, hasher: &mut H) {
+        let bits = if self.width.is_nan() {
+            0x7fc0_0000
+        } else {
+            // Adding +0.0 makes -0.0 hash as +0.0, as `eq` treats them.
+            (self.width + 0.0).to_bits()
+        };
+        bits.hash(hasher);
+    }
+}
+
 /// A font variation axis setting (e.g. `wdth`, `slnt`, `GRAD`).
 #[derive(Clone, Copy, Debug)]
 pub struct Variation {
@@ -521,6 +559,7 @@ pub struct Attrs<'a> {
     pub text_decoration: TextDecoration,
     pub padding: SpanPadding,
     pub optical_size: OpticalSize,
+    pub inline_box: Option<InlineBox>,
 }
 
 impl<'a> Attrs<'a> {
@@ -543,6 +582,7 @@ impl<'a> Attrs<'a> {
             text_decoration: TextDecoration::new(),
             padding: SpanPadding::ZERO,
             optical_size: OpticalSize::None,
+            inline_box: None,
         }
     }
 
@@ -612,6 +652,12 @@ impl<'a> Attrs<'a> {
         self
     }
 
+    /// Lay the characters under these attributes out as an [`InlineBox`].
+    pub const fn inline_box(mut self, inline_box: InlineBox) -> Self {
+        self.inline_box = Some(inline_box);
+        self
+    }
+
     /// Set [`FontVariations`]
     pub fn font_variations(mut self, font_variations: FontVariations) -> Self {
         self.font_variations = font_variations;
@@ -671,6 +717,7 @@ impl<'a> Attrs<'a> {
             && self.stretch == other.stretch
             && self.style == other.style
             && self.weight == other.weight
+            && self.inline_box == other.inline_box
     }
 }
 
@@ -712,6 +759,7 @@ pub struct ShapeAttrs {
     pub padding: SpanPadding,
     pub font_variations: FontVariations,
     pub optical_size: OpticalSize,
+    pub inline_box: Option<InlineBox>,
 }
 
 /// Render attributes, which are resolved at layout and do
@@ -745,6 +793,7 @@ impl ShapeAttrs {
             padding: attrs.padding,
             font_variations: attrs.font_variations.clone(),
             optical_size: attrs.optical_size,
+            inline_box: attrs.inline_box,
         }
     }
 }
@@ -782,6 +831,7 @@ impl AttrsOwned {
             text_decoration: self.render.text_decoration,
             padding: self.shape.padding,
             optical_size: self.shape.optical_size,
+            inline_box: self.shape.inline_box,
         }
     }
 }
